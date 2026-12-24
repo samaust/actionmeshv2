@@ -22,6 +22,10 @@ pip install pycolmap
 python orbit/first_frame.py --input video.mp4 --output output/orbit
 ```
 
+The video can have any size and length: only its first frame is read (or the one of
+`--start_frame`), cropped around the subject and resized. Where the crop goes past the frame, the
+edges are extended.
+
 Both LoRAs get the same picture (`orbit.png`) and settings, so that only the LoRA and its
 version of H3 differ, with the prompt each was trained with:
 
@@ -80,9 +84,13 @@ taken as a regular circle; `--cameras circle` does so directly.
 
 ```bash
 python inference/video_to_4d.py --input video.mp4 --matting birefnet --representation gaussians \
-  --asset output/orbit/matlowai/gaussians.ply --skin --output output/animated
+  --asset output/orbit/matlowai/gaussians.ply --skin --max_frames 46 --output output/animated
 python rendering/render_gaussians.py --input output/animated/gaussians
 ```
+
+The frames can have any size too, and are cropped to the subject. All of them are used without
+`--max_frames`, which takes time and memory with a long video; `--stride 2` keeps one in two. At
+least 16 are needed.
 
 If the first frame was picked with `--start_frame`, give the same one here. The Gaussians keep
 their colors and nothing new appears: wrinkles, light and expressions stay those of the first
