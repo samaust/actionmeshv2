@@ -242,6 +242,7 @@ def main() -> None:
             )
         except ValueError as error:  # the animation is not lost
             logger.warning(f"--face is ignored: {error}")
+        landmarker.close()
     if args.representation == "gaussians":
         animation.save(args.output)
     else:

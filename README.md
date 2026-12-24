@@ -93,6 +93,9 @@ motion model follows poorly on a person seen in full length. See
 pip install mediapipe
 ```
 
+On a server without a display, MediaPipe may also miss two libraries of the system
+(`apt-get install libegl1 libgles2`).
+
 To animate a splat with a better likeness than one made from a single picture, see
 [Animate a splat fitted to a frozen orbit](orbit/README.md).
 

@@ -117,16 +117,25 @@ class FaceLandmarker:
         self._mediapipe = mediapipe
         folder = fetch_weights(weights, local_dir, [WEIGHTS_FILE])
         vision = mediapipe.tasks.vision
-        self._landmarker = vision.FaceLandmarker.create_from_options(
-            vision.FaceLandmarkerOptions(
-                base_options=mediapipe.tasks.BaseOptions(
-                    model_asset_path=os.path.join(folder, WEIGHTS_FILE)
-                ),
-                running_mode=vision.RunningMode.IMAGE,
-                min_face_detection_confidence=0.3,
-                min_face_presence_confidence=0.3,
-            )
+        options = vision.FaceLandmarkerOptions(
+            base_options=mediapipe.tasks.BaseOptions(
+                model_asset_path=os.path.join(folder, WEIGHTS_FILE)
+            ),
+            running_mode=vision.RunningMode.IMAGE,
+            min_face_detection_confidence=0.3,
+            min_face_presence_confidence=0.3,
         )
+        try:
+            self._landmarker = vision.FaceLandmarker.create_from_options(options)
+        except OSError as error:
+            raise OSError(
+                f"MediaPipe misses a library of the system ({error}). On Ubuntu or "
+                "Debian: apt-get install libegl1 libgles2"
+            ) from error
+
+    def close(self) -> None:
+        """Frees the model: left to Python's exit, MediaPipe complains."""
+        self._landmarker.close()
 
     def __call__(self, image: np.ndarray) -> np.ndarray | None:
         """(468, 2) pixel positions of the landmarks of the face of an (H, W, 3) uint8
@@ -798,7 +807,7 @@ class _Head:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Rotation and shift of a part of the Gaussians by the nodes."""
         rest = self.rest.positions
-        return _rigid(rest[part].double(), posed.positions[part].to(rest).double())
+        return _rigid(rest[part].double(), posed.positions.to(rest)[part].double())
 
     def turned(self, posed: list[Gaussians]) -> Rotation:
         """(T,) rotations of the head from the first frame, by the nodes."""
