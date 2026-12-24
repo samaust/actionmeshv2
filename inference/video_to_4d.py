@@ -15,8 +15,9 @@ Video → 4D (the asset is generated from the first frame):
     python inference/video_to_4d.py --input video.mp4 --asset asset.glb --output output/
 
 Frames with an alpha mask are cropped by it; the others get one from RMBG-1.4, which
-only handles simple, flat backgrounds: for a real video, extract the subject first
-(e.g. with SAM 2). --start_frame sets the first frame, which the asset is posed as.
+only handles simple, flat backgrounds: for a real video, use --matting birefnet, or
+extract the subject first (e.g. with SAM 2). --start_frame sets the first frame, which
+the asset is posed as.
 
 Writes output/nodes.npz (the node sequence) and the animated asset: a mesh as
 output/animated.glb (--glb_format), or, with --representation gaussians, 3D Gaussians
@@ -39,6 +40,7 @@ from actionmeshv2.representations.mesh.representation import (
 )
 from actionmeshv2.video import (
     BackgroundRemover,
+    BiRefNetRemover,
     load_frames,
     preprocess_frames,
     video_fps,
@@ -70,6 +72,14 @@ def _parser() -> argparse.ArgumentParser:
     video = parser.add_argument_group("video frames")
     video.add_argument(
         "--start_frame", type=int, default=0, help="First frame (the asset's pose)"
+    )
+    video.add_argument(
+        "--matting",
+        choices=("rmbg", "birefnet"),
+        default="rmbg",
+        help="Mask of the frames without alpha: RMBG-1.4 (simple, flat backgrounds) or "
+        "BiRefNet (also real ones; needs the TripoSplat submodule); default: "
+        "%(default)s",
     )
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
     video.add_argument(
@@ -181,9 +191,12 @@ def main() -> None:
             f"at least {window_size} frames are needed, got {len(frames)} from "
             f"{args.input}"
         )
-    frames = preprocess_frames(
-        frames, BackgroundRemover(args.device, args.rmbg, args.local_dir)
-    )
+    if args.matting == "birefnet":
+        remover = BiRefNetRemover(args.device, args.triposplat, args.local_dir)
+    else:
+        remover = BackgroundRemover(args.device, args.rmbg, args.local_dir)
+    frames = preprocess_frames(frames, remover)
+    del remover  # frees its GPU memory
 
     amv2 = ActionMeshV2.from_pretrained(
         args.weights,

@@ -495,9 +495,9 @@ def check_gaussians_file(path: str) -> None:
 # ----------------------------------------------------------------------
 
 
-def _import_triposplat() -> tuple[ModuleType, ModuleType]:
-    """TripoSplat's ``triposplat`` module and TripoSplat-Training's VAE models
-    (``deg.models``), from the submodules in ``third_party/`` or the Python path."""
+def import_triposplat() -> ModuleType:
+    """TripoSplat's ``triposplat`` module, from its submodule in ``third_party/`` or the
+    Python path."""
     triposplat_dir = THIRD_PARTY / "TripoSplat"
     if triposplat_dir.is_dir() and str(triposplat_dir) not in sys.path:
         sys.path.insert(0, str(triposplat_dir))
@@ -507,6 +507,13 @@ def _import_triposplat() -> tuple[ModuleType, ModuleType]:
         raise ImportError(
             "TripoSplat not found: git submodule update --init --recursive"
         ) from error
+    return triposplat
+
+
+def _import_triposplat() -> tuple[ModuleType, ModuleType]:
+    """TripoSplat's module (``import_triposplat``) and TripoSplat-Training's VAE models
+    (``deg.models``), from its submodule or the Python path."""
+    triposplat = import_triposplat()
 
     if "deg" not in sys.modules:
         # Registered as a namespace package, without running deg/__init__.py, which

@@ -141,7 +141,8 @@ your installation (commands in [Quick start](#quick-start)):
   A mesh keeps its topology, UVs and textures.
 
 > **Note:** the subject is cropped by its mask: the frames' own alpha, or else one from
-> RMBG-1.4, which only handles simple, flat backgrounds (e.g. white). For real videos,
+> RMBG-1.4, which only handles simple, flat backgrounds (e.g. white). For real videos, add
+> `--matting birefnet` (the BiRefNet weights that TripoSplat uses), or
 > extract the subject first, e.g. with the [SAM 2 demo](https://sam2.metademolab.com/demo).
 
 ## Output
