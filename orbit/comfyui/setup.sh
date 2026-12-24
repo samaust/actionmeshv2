@@ -34,7 +34,7 @@ work=$(mktemp -d)
 hf download pablodawson/MiniMax-H3-360-Orbit-LoRA README.md --local-dir "$work/pablodawson"
 hf download MATLOWAI/MiniMax-H3-ORB360-CardSpin prompts/orbit_realscene_caption.txt \
   --local-dir "$work/matlowai"
-for name in pablodawson matlowai; do
+for name in pablodawson matlowai matlowai_author; do
   curl -fsSL "$FROM/orbit_$name.json" -o "$work/orbit_$name.json"
 done
 python3 - "$work" "$COMFYUI/user/default/workflows" <<'PY'
@@ -45,9 +45,20 @@ with open(f"{work}/pablodawson/README.md", encoding="utf-8") as file:
     section = file.read().split("## Prompt", 1)[1]
 with open(f"{work}/matlowai/prompts/orbit_realscene_caption.txt", encoding="utf-8") as file:
     caption = file.read().strip()
+# Its times are for 124 frames: a third of the turn at each. The same thirds for 73.
+same = caption
+for old, new in (
+    ("1.708333 seconds (zero-based frame 41)", "1.000000 seconds (zero-based frame 24)"),
+    ("3.416667 seconds (zero-based frame 82)", "2.000000 seconds (zero-based frame 48)"),
+    ("5.125000 seconds (zero-based frame 123)", "3.000000 seconds (zero-based frame 72)"),
+):
+    if old not in same:
+        sys.exit(f"the prompt of MATLOWAI changed: no {old!r} in it")
+    same = same.replace(old, new)
 prompts = {
     "pablodawson": section.split("```text", 1)[1].split("```", 1)[0].strip(),
-    "matlowai": caption,
+    "matlowai": same,
+    "matlowai_author": caption,
 }
 
 
@@ -68,7 +79,7 @@ for name, prompt in prompts.items():
     with open(f"{output}/orbit_{name}.json", "w", encoding="utf-8") as file:
         json.dump(workflow, file)
 PY
-echo "Ready: reload ComfyUI and open orbit_pablodawson and orbit_matlowai from its workflows."
+echo "Ready: reload ComfyUI and open the orbit_... workflows."
 }
 
 main </dev/null

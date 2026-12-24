@@ -1,10 +1,13 @@
-"""Pictures to make a frozen orbit from, out of the first frame of a video.
+"""Picture to make a frozen orbit from, out of the first frame of a video.
 
     python orbit/first_frame.py --input video.mp4 --output output/orbit
 
-Writes, for each orbit LoRA of MiniMax H3, the picture at a size it works at and a text
-file with its settings and prompt, and photo.png: the same subject at full size, for
-fit_splat.py. The orbit itself is made elsewhere (e.g. in ComfyUI).
+Writes the picture (orbit.png), a text file with the settings and prompt of each orbit
+LoRA of MiniMax H3, and photo.png: the same subject at full size, for fit_splat.py. The
+orbit itself is made elsewhere (e.g. in ComfyUI).
+
+Both LoRAs get the same picture, size, frames and steps, so that the orbits compare.
+--settings author writes those each author recommends instead, with a picture each.
 """
 
 import argparse
@@ -18,29 +21,46 @@ from PIL import Image
 
 PABLODAWSON = "pablodawson/MiniMax-H3-360-Orbit-LoRA"
 MATLOWAI = "MATLOWAI/MiniMax-H3-ORB360-CardSpin"
-# Name, sizes the LoRA works at (width, height), settings
+# What to set for each LoRA; its picture, size, frames and steps are filled in
 LORAS = {
-    "pablodawson": (
-        [(768, 768)],
-        f"""LoRA: https://huggingface.co/{PABLODAWSON}
+    "pablodawson": f"""LoRA: https://huggingface.co/{PABLODAWSON}
       minimax_h3_flf2v_lora_v1.safetensors, strength 1.0
 Model: MiniMax H3 FL2VA, pruned
-Pictures: pablodawson.png as the first AND the last frame
-Size: {{size}}, 73 frames, 24 fps
-Steps: 28, no guidance (CFG 1), no negative prompt, audio off
+Pictures: {{picture}} as the first AND the last frame
+Size: {{size}}, {{frames}} frames, 24 fps
+Steps: {{steps}}, no guidance (CFG 1), no negative prompt, audio off
 """,
-    ),
+    "matlowai": f"""LoRA: https://huggingface.co/{MATLOWAI}
+      minimax_h3_orb360_step1500.safetensors, strength 1.0 (not the cardspin files)
+Model: MiniMax H3 Ref2VA, pruned
+Pictures: {{picture}} as the only reference, <Picture 1>
+Size: {{size}}, {{frames}} frames, 24 fps
+Steps: {{steps}}, no guidance (CFG 1), no negative prompt, audio off
+""",
+}
+# Sizes (width, height) to choose from, frames, steps. "same": what pablodawson was
+# trained at; matlowai was trained at 73 frames too, and at sizes on both sides of 768.
+SAME = [(768, 768)], 73, 28
+AUTHOR = {
+    "pablodawson": SAME,
     "matlowai": (
         [(800, 800), (832, 1024), (672, 832), (1024, 768), (1152, 768)],
-        f"""LoRA: https://huggingface.co/{MATLOWAI}
-      minimax_h3_orb360_step1500.safetensors, strength 1.0 (not the cardspin files)
-Model: MiniMax H3 Ref2VA
-Pictures: matlowai.png as the only reference, <Picture 1>
-Size: {{size}}, 124 frames, 24 fps
-Steps: 20
-""",
+        124,
+        20,
     ),
 }
+# The prompt of matlowai times its orbit for 124 frames: a third of the turn at each of
+# these. The same thirds for 73 frames.
+TIMES_124 = (
+    "1.708333 seconds (zero-based frame 41)",
+    "3.416667 seconds (zero-based frame 82)",
+    "5.125000 seconds (zero-based frame 123)",
+)
+TIMES_73 = (
+    "1.000000 seconds (zero-based frame 24)",
+    "2.000000 seconds (zero-based frame 48)",
+    "3.000000 seconds (zero-based frame 72)",
+)
 MARGIN = 0.08  # around the subject, as a share of its size
 
 
@@ -70,15 +90,22 @@ def crop(frame: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
     return soft[y0 + top : y1 + top, x0 + left : x1 + left]
 
 
-def prompt(name: str) -> str:
-    """The prompt the LoRA was trained with, from its Hugging Face page."""
-    if name == "matlowai":
-        path = hf_hub_download(MATLOWAI, "prompts/orbit_realscene_caption.txt")
-        with open(path, encoding="utf-8") as file:
-            return file.read()
-    with open(hf_hub_download(PABLODAWSON, "README.md"), encoding="utf-8") as file:
-        section = file.read().split("## Prompt", 1)[1]
-    return section.split("```text", 1)[1].split("```", 1)[0].strip()
+def prompt(name: str, frames: int) -> str:
+    """The prompt the LoRA was trained with, from its Hugging Face page, with its times
+    set for the number of frames."""
+    if name == "pablodawson":
+        with open(hf_hub_download(PABLODAWSON, "README.md"), encoding="utf-8") as file:
+            section = file.read().split("## Prompt", 1)[1]
+        return section.split("```text", 1)[1].split("```", 1)[0].strip()
+    path = hf_hub_download(MATLOWAI, "prompts/orbit_realscene_caption.txt")
+    with open(path, encoding="utf-8") as file:
+        text = file.read().strip()
+    if frames == 73:
+        for old, new in zip(TIMES_124, TIMES_73):
+            if old not in text:
+                raise ValueError(f"the prompt of {MATLOWAI} changed: no {old!r} in it")
+            text = text.replace(old, new)
+    return text
 
 
 def main() -> None:
@@ -95,6 +122,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--lora", choices=[*LORAS, "all"], default="all", help="default: %(default)s"
+    )
+    parser.add_argument(
+        "--settings",
+        choices=("same", "author"),
+        default="same",
+        help="Size, frames and steps: the same for all, to compare them, or those of "
+        "each author (default: %(default)s)",
     )
     parser.add_argument(
         "--triposplat",
@@ -121,7 +155,8 @@ def main() -> None:
     Image.fromarray(np.array(cut)[window]).save(os.path.join(args.output, "photo.png"))
 
     for name in LORAS if args.lora == "all" else [args.lora]:
-        sizes, settings = LORAS[name]
+        same = args.settings == "same"
+        sizes, frames, steps = SAME if same else AUTHOR[name]
         # The size that shows the subject largest.
         size = min(sizes, key=lambda s: max(shape[0] / s[0], shape[1] / s[1]))
         picture = crop(rgb, crop_box(subject, size))
@@ -129,13 +164,22 @@ def main() -> None:
         picture = cv2.resize(
             picture, size, interpolation=cv2.INTER_AREA if shrinks else cv2.INTER_CUBIC
         )
-        Image.fromarray(picture).save(os.path.join(args.output, f"{name}.png"))
-        text = settings.format(size=f"{size[0]} x {size[1]}")
+        picture_name = "orbit.png" if same else f"{name}.png"
+        Image.fromarray(picture).save(os.path.join(args.output, picture_name))
+        text = LORAS[name].format(
+            picture=picture_name,
+            size=f"{size[0]} x {size[1]}",
+            frames=frames,
+            steps=steps,
+        )
         with open(
             os.path.join(args.output, f"{name}.txt"), "w", encoding="utf-8"
         ) as file:
-            file.write(f"{text}\nPrompt:\n\n{prompt(name)}\n")
-        print(f"{name}.png: {size[0]} x {size[1]}, settings and prompt in {name}.txt")
+            file.write(f"{text}\nPrompt:\n\n{prompt(name, frames)}\n")
+        print(
+            f"{name}: {picture_name}, {size[0]} x {size[1]}, {frames} frames, {steps} "
+            f"steps; prompt in {name}.txt"
+        )
     print(f"photo.png: the subject is {shape[1]} pixels high in the video")
 
 

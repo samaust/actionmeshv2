@@ -4,8 +4,9 @@
         --output output/orbit/compare.jpg
 
 Prints a table and stacks the sheets. The most frozen orbit has the highest PSNR on the
-frames kept out of the fitting (measured at one size for all); for the likeness, look at
-the heads.
+frames kept out of the fitting; for the likeness, look at the heads. The PSNR only compares
+orbits of the same size and number of frames: with more frames, each one kept out is closer
+to those that were fitted, and easier to predict.
 """
 
 import argparse
@@ -16,6 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ROWS = (
+    ("Orbit", lambda r: f"{r['size'][0]} x {r['size'][1]}, {r['frames']} frames"),
     ("Frames placed", lambda r: f"{r['frames_placed']}/{r['frames']} ({r['cameras']})"),
     ("Subject height (px)", lambda r: str(r["subject_height"])),
     ("Turn (degrees)", lambda r: f"{r['turn']:+.0f}"),
@@ -54,6 +56,8 @@ def main() -> None:
     print(" " * 28 + "".join(name.ljust(width) for name in names))
     for title, value in ROWS:
         print(title.ljust(28) + "".join(value(r).ljust(width) for r in reports))
+    if len({(*report["size"], report["frames"]) for report in reports}) > 1:
+        print("Different sizes or numbers of frames: do not compare the PSNR")
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     Image.fromarray(np.concatenate(sheets)).save(args.output, quality=90)
     print(f"Saved to {os.path.abspath(args.output)}")

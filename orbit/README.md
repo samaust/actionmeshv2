@@ -22,23 +22,32 @@ pip install pycolmap
 python orbit/first_frame.py --input video.mp4 --output output/orbit
 ```
 
+Both LoRAs get the same picture (`orbit.png`) and settings, so that only the LoRA and its
+version of H3 differ, with the prompt each was trained with:
+
 | | [pablodawson](https://huggingface.co/pablodawson/MiniMax-H3-360-Orbit-LoRA) | [MATLOWAI](https://huggingface.co/MATLOWAI/MiniMax-H3-ORB360-CardSpin) |
 |---|---|---|
 | LoRA file | `minimax_h3_flf2v_lora_v1` | `minimax_h3_orb360_step1500` (not the `cardspin` ones) |
-| Model | H3 **FL2VA**, pruned | H3 **Ref2VA** |
+| Model | H3 **FL2VA**, pruned | H3 **Ref2VA**, pruned |
 | Picture | as first and last frame | as the reference |
-| Size | 768 x 768 | the one of its sizes that shows the subject largest, e.g. 832 x 1024 |
-| Frames, steps | 73, 28 | 124, 20 |
-| Trained on | people | objects |
+| Size, frames, steps | 768 x 768, 73, 28 | 768 x 768, 73, 28 |
+| Its author's settings | the same | 832 x 1024 for a standing person, 124, 20 |
+| Trained on | people, 768 x 768, 73 frames | objects, 800 x 800 to 1600 x 1600, 22 to 124 frames |
 
-The folder gets one picture per LoRA (`pablodawson.png`, `matlowai.png`), a text file with the
-settings and the prompt of each, and `photo.png`, for step 3.
+The common settings are those of pablodawson: its author tested no others, while MATLOWAI was
+also trained on 73 frames. The times in the prompt of MATLOWAI are for 124 frames; the tools
+here set them for 73.
+
+The folder also gets a text file per LoRA, with its settings and prompt, and `photo.png`, for
+step 3. If MATLOWAI wins, `--settings author` prepares a larger orbit of 124 frames, for the
+final splat.
 
 ## 2. The orbits
 
 In ComfyUI, with [orbit_pablodawson.json](comfyui/orbit_pablodawson.json) and
 [orbit_matlowai.json](comfyui/orbit_matlowai.json): the official workflows of H3, with the LoRA,
-sizes, frames and steps set. On a rented GPU (24 GB or more),
+size, frames and steps set. ([orbit_matlowai_author.json](comfyui/orbit_matlowai_author.json)
+has the settings of its author.) On a rented GPU (24 GB or more),
 [setup.sh](comfyui/setup.sh) downloads the models and puts the prompts in the workflows:
 
 ```bash
@@ -56,6 +65,7 @@ python orbit/compare.py output/orbit/pablodawson output/orbit/matlowai --output 
 
 - **PSNR, frames kept out**: one frame in 8 is not fitted, and the Gaussians have to predict it.
   If the subject moves or changes shape during the orbit, they cannot: higher is more frozen.
+  Only for orbits of the same size and number of frames: more frames are easier to predict.
 - **`compare.jpg`**: for each orbit, its pictures above the Gaussians, whole then head. The PSNR
   does not measure the likeness: an orbit can be perfectly frozen with another person's face.
 - `turntable.mp4`, in each folder, goes around the splat.
