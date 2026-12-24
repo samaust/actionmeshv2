@@ -87,6 +87,12 @@ rendered), with 3 seeds each, pablodawson was better. All 6 orbits went all the 
 (LPIPS on the head, at the best matching angle: lower is closer. pablodawson turns
 counterclockwise seen from above, MATLOWAI clockwise.)
 
+H3 Ref2VA takes several references. In a second test of MATLOWAI (same person, 3 seeds each), a
+close-up of the face, cut from the first frame, was added as `<Picture 2>`, described in the prompt
+as "not a frame of [Shot 1]". The orbits stay correct, and the nose and eyes are closer in 2 seeds
+of 3, but the gain is small: head distance 0.147 instead of 0.153 on average, and the same PSNR
+(25.6 dB). The close-up shows no new side of the head.
+
 `photo.png` is the subject at the full size of the video. It is one more view, with more detail
 than the orbit has, and gives the orbit its colors.
 
