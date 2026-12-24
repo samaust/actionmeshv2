@@ -11,8 +11,10 @@ one, and the expression stays that of the first frame. Here facial landmarks (Me
 3. the head turns as one solid piece on the neck, which bends between it and the body
    moved by the nodes; a few points move the lips and the jaw.
 
-Everything is relative to the first frame, where nothing moves. At frames without a face
-(turned away, hidden), the head goes back to the motion of the nodes.
+Everything is relative to the first frame, where nothing moves. The face need not be seen
+there, only on the asset, from any side, and at some frame: the camera of the first frame is
+then found by matching a render of the asset to it. At frames without a face (turned away,
+hidden), the head is moved by the nodes, corrected as at the frames around with one.
 """
 
 import logging
@@ -31,7 +33,7 @@ from actionmeshv2.representations.gaussians.gaussians import (
 from actionmeshv2.representations.gaussians.skinning import _quaternions
 from actionmeshv2.video import on_white
 from PIL import Image
-from scipy.ndimage import gaussian_filter1d
+from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
@@ -69,15 +71,23 @@ FIXED = [
     *(127, 356, 234, 454, 54, 284),
 ]
 
+# Sides of the asset where its face is looked for, in degrees from the front
+SIDES_AROUND = 0, 45, -45, 90, -90, 135, -135, 180
 # Renders that give the landmarks their place: degrees to the side and up, first from the
-# front of the asset, then from that of the face
+# side where the face was found, then from its own front
 FIRST_VIEWS = [(x, 0) for x in range(-45, 46, 15)]
 VIEWS = [(-50, 0), (-35, 0), (-20, 0), (0, 0), (20, 0), (35, 0), (50, 0)]
 VIEWS += [(-25, 15), (0, 18), (25, 15), (-25, -15), (0, -18), (25, -15)]
 RENDER_SIZE = 640
 MAX_TURN = 70.0  # degrees: past this angle to the camera, landmarks are guesses
-# Past the first angle the mouth, foreshortened, is read less and less, down to not at all.
-READABLE_TURN = 42.0, 50.0  # degrees
+# Degrees to the camera: past the first angle, the landmarks of a foreshortened face count
+# less and less, down to not at all past the second
+STEEP_MOUTH = 42.0, 50.0
+STEEP_HEAD = 52.0, 66.0
+# Degrees between the head turned by the nodes and by the face, past which the latter is
+# taken for a false one (on the back of the head, a hand...)
+MAX_SURPRISE = 60.0
+MAX_MISMATCH = 0.12  # of the landmarks on the asset between renders, as below
 MAX_FIT_ERROR = 0.12  # of the rotation, in distances between the eyes
 # Pixels between the eyes in the video: the expression is not read below the first, and
 # is in full above the second (the noise of the landmarks is a good part of a pixel)
@@ -186,11 +196,15 @@ def _framed(
 
 
 def _find(
-    image: np.ndarray, alpha: np.ndarray, detector: Detector
+    image: np.ndarray,
+    alpha: np.ndarray,
+    detector: Detector,
+    accept: Callable[[np.ndarray], bool] = lambda points: True,
 ) -> np.ndarray | None:
     """(468, 2) landmarks of the face of a subject at any size, given its (H, W) mask:
     the detector only finds faces that fill a good part of its picture. From large to
-    small windows, and from the top of the subject down; None without a face."""
+    small windows, and from the top of the subject down; None without a face that
+    ``accept`` takes."""
     rows = np.flatnonzero((alpha > 127).any(axis=1))
     if len(rows) == 0:
         return None
@@ -206,25 +220,9 @@ def _find(
                 points = _detect_in(image, (x, y, side), detector)
                 if points is not None:
                     points = _framed(image, points, detector)
-                if points is not None:
+                if points is not None and accept(points):
                     return points
     return None
-
-
-def _track(frames: list[Image.Image], detector: Detector) -> np.ndarray:
-    """(T, 468, 2) landmarks of RGBA frames, NaN where no face is found."""
-    tracked = np.full((len(frames), NUM_LANDMARKS, 2), np.nan)
-    last = None
-    for t, frame in enumerate(frames):
-        image = np.asarray(on_white(frame))
-        points = None
-        if last is not None:
-            points = _detect_in(image, _box_of(last), detector)
-        if points is None:
-            points = _find(image, np.asarray(frame.getchannel("A")), detector)
-        if points is not None:
-            tracked[t] = last = points
-    return tracked
 
 
 # ----------------------------------------------------------------------
@@ -247,14 +245,19 @@ def _camera(
     return viewmat, np.array([[focal, 0, half], [0, focal, half], [0, 0, 1.0]])
 
 
-def _render(gaussians: Gaussians, viewmat: np.ndarray, intrinsics: np.ndarray):
-    """(S, S, 3) uint8 render on white, and its (S, S) uint8 alpha."""
+def _render(
+    gaussians: Gaussians,
+    viewmat: np.ndarray,
+    intrinsics: np.ndarray,
+    size: int = RENDER_SIZE,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(size, size, 3) uint8 render on white, and its (size, size) uint8 alpha."""
     device = gaussians.positions.device
     colors, alphas = rasterize(
         gaussians,
         torch.from_numpy(viewmat)[None].float().to(device),
         torch.from_numpy(intrinsics)[None].float().to(device),
-        RENDER_SIZE,
+        size,
     )
     image = (colors[0] + 1 - alphas[0]).clamp(0, 1) * 255
     alpha = alphas[0, ..., 0].clamp(0, 1) * 255
@@ -274,30 +277,35 @@ def _turned(side: float, up: float = 0.0) -> np.ndarray:
 
 
 def _place(gaussians: Gaussians, detector: Detector) -> np.ndarray:
-    """(468, 3) landmarks on the Gaussians, posed as the first frame and seen from the
-    front in it: triangulated from renders around the head."""
+    """(468, 3) landmarks on the Gaussians, posed as the first frame, whose face may look
+    to any side: triangulated from renders around the head."""
     solid = gaussians.positions[gaussians.opacities >= 0.1].double().cpu().numpy()
     low, high = np.quantile(solid, [0.002, 0.998], axis=0)
-    viewmat, intrinsics = _camera(
-        (low + high) / 2, _turned(0), 1.15 * float((high - low).max())
-    )
-    points = _find(*_render(gaussians, viewmat, intrinsics), detector)
-    if points is None:
-        raise ValueError("no face was found on the Gaussians, seen from the front")
-    # The middle of the head: of the Gaussians drawn over the face.
-    pixels = (solid @ viewmat[:3, :3].T + viewmat[:3, 3]) @ intrinsics.T
-    pixels = pixels[:, :2] / pixels[:, 2:]
-    inside = ((pixels > points.min(axis=0)) & (pixels < points.max(axis=0))).all(axis=1)
-    center = np.median(solid[inside], axis=0)
-    size = float(np.ptp(points[:, 1])) / intrinsics[0, 0] * viewmat[2, 3]
+    span = 1.15 * float((high - low).max())
+    for side in SIDES_AROUND:
+        viewmat, intrinsics = _camera((low + high) / 2, _turned(side), span)
+        points = _find(*_render(gaussians, viewmat, intrinsics), detector)
+        if points is None:
+            continue
+        # The middle of the head: of the Gaussians drawn over the face.
+        pixels = (solid @ viewmat[:3, :3].T + viewmat[:3, 3]) @ intrinsics.T
+        pixels = pixels[:, :2] / pixels[:, 2:]
+        inside = (pixels > points.min(axis=0)) & (pixels < points.max(axis=0))
+        center = np.median(solid[inside.all(axis=1)], axis=0)
+        size = float(np.ptp(points[:, 1])) / intrinsics[0, 0] * viewmat[2, 3]
 
-    placed = _triangulated(gaussians, detector, center, size, FIRST_VIEWS)
-    for _ in range(2):  # from the front of the face, once it is known
-        x, _, z = _facing(placed)
-        front = np.degrees(np.arctan2(x, z))
-        views = [(front + side, up) for side, up in VIEWS]
+        views = [(side + x, up) for x, up in FIRST_VIEWS]
         placed = _triangulated(gaussians, detector, center, size, views)
-    return placed
+        for _ in range(2):  # from the front of the face, once it is known
+            if placed is None:
+                break
+            x, _, z = _facing(placed)
+            front = np.degrees(np.arctan2(x, z))
+            views = [(front + x, up) for x, up in VIEWS]
+            placed = _triangulated(gaussians, detector, center, size, views)
+        if placed is not None:
+            return placed
+    raise ValueError("no face was found on the Gaussians, from any side")
 
 
 def _triangulated(
@@ -306,9 +314,10 @@ def _triangulated(
     center: np.ndarray,
     size: float,
     views: list[tuple[float, float]],
-) -> np.ndarray:
+) -> np.ndarray | None:
     """(468, 3) landmarks of a face of a ``size``, around a ``center``, from its renders
-    at ``views`` (see ``_turned``)."""
+    at ``views`` (see ``_turned``); None if fewer than 3 show it, or if they disagree:
+    what looked like a face from one side is not one."""
     matrices, seen = [], []
     for side, up in views:
         viewmat, intrinsics = _camera(center, _turned(side, up), 2.6 * size)
@@ -317,10 +326,7 @@ def _triangulated(
             matrices.append(intrinsics @ viewmat[:3])
             seen.append(points)
     if len(seen) < 3:
-        raise ValueError(
-            f"the face of the Gaussians was found from {len(seen)} sides, 3 are "
-            "needed"
-        )
+        return None
     matrices, seen = np.array(matrices), np.array(seen)
     weights = np.ones(seen.shape[:2])
     for _ in range(5):  # views that disagree (landmarks hidden there) count less
@@ -329,7 +335,9 @@ def _triangulated(
         shown = shown + matrices[:, None, :, 3]
         errors = np.linalg.norm(shown[..., :2] / shown[..., 2:] - seen, axis=-1)
         weights = 1 / (1 + (errors / 3) ** 2)
-    return placed
+    eyes = np.linalg.norm(placed[EYES[0]] - placed[EYES[1]])
+    error = float(np.median(errors)) * 2.6 * size / RENDER_SIZE
+    return placed if error < MAX_MISMATCH * eyes else None
 
 
 def _triangulate(
@@ -498,37 +506,52 @@ class _Expression:
         return np.einsum("nkd,k->nd", self.moves[MOVING], amounts)
 
 
-@dataclass
-class _Motion:
-    """Motion of the head from the first frame, whose pose is the asset's.
-
-    Attributes:
-        rotations: (T, 3) rotation vectors of the head.
-        amounts: (T, 6) the expression (see ``_Expression``).
-        trust: (T,) in [0, 1]: 0 where the face was not seen.
-    """
-
-    rotations: np.ndarray
-    amounts: np.ndarray
-    trust: np.ndarray
-
-
 def _poses(
-    tracked: np.ndarray, placed: np.ndarray, center: np.ndarray
-) -> list[_Pose | None]:
-    """The pose at every frame, None without a face or where it is not to be trusted."""
+    frames: list[Image.Image],
+    detector: Detector,
+    placed: np.ndarray,
+    center: np.ndarray,
+    nodes: Rotation,
+) -> tuple[list[np.ndarray | None], list[_Pose | None]]:
+    """The (468, 2) landmarks and the pose at every frame, None without a face or where
+    it is not to be trusted.
+
+    Args:
+        frames: (T,) RGBA frames.
+        placed: (468, 3) landmarks on the head.
+        center: (3,) its center.
+        nodes: (T,) its rotations from the first frame, by the nodes.
+    """
     eyes = np.linalg.norm(placed[EYES[0]] - placed[EYES[1]])
     facing = _facing(placed)
-    axes, poses = _turned(0), []
-    for seen in tracked:
-        pose = None
-        if np.isfinite(seen).all():
-            pose = _fit_pose(seen, placed, center, axes)
-            axes = pose.axes
-            if pose.turn(facing) > MAX_TURN or pose.error > MAX_FIT_ERROR * eyes:
-                pose = None
-        poses.append(pose)
-    return poses
+    tracked, poses, last = [], [], None
+    for frame, turned in zip(frames, nodes.as_matrix(), strict=True):
+        expected = _turned(0) @ turned  # the first frame is seen from the front, nearly
+        found: list[_Pose] = []
+
+        def accept(points: np.ndarray) -> bool:
+            pose = _fit_pose(points, placed, center, expected)
+            surprise = Rotation.from_matrix(pose.axes @ expected.T).magnitude()
+            found[:] = [pose]
+            return (
+                pose.turn(facing) < MAX_TURN
+                and pose.error < MAX_FIT_ERROR * eyes
+                and np.degrees(surprise) < MAX_SURPRISE
+            )
+
+        points = None
+        turn = np.degrees(np.arccos(np.clip(-expected[2] @ facing, -1, 1)))
+        if turn < MAX_TURN + MAX_SURPRISE:
+            image = np.asarray(on_white(frame))
+            if last is not None:
+                points = _detect_in(image, _box_of(last), detector)
+            if points is None or not accept(points):
+                alpha = np.asarray(frame.getchannel("A"))
+                points = _find(image, alpha, detector, accept)
+        last = last if points is None else points
+        tracked.append(points)
+        poses.append(None if points is None else found[0])
+    return tracked, poses
 
 
 def _facing(placed: np.ndarray) -> np.ndarray:
@@ -538,49 +561,135 @@ def _facing(placed: np.ndarray) -> np.ndarray:
     return facing / np.linalg.norm(facing)
 
 
+def _first_axes(
+    gaussians: Gaussians, frame: Image.Image, center: np.ndarray
+) -> np.ndarray:
+    """(3, 3) axes (see ``_Pose``) at which the first frame sees a part of the Gaussians
+    around ``center``, when no landmark tells: from the camera whose render matches the
+    whole frame best. The asset is seen from the front in it, but maybe from a little
+    above or below, and from near, which adds to it for what is high in the picture."""
+    solid = gaussians.positions[gaussians.opacities >= 0.1].double().cpu().numpy()
+    low, high = np.quantile(solid, [0.002, 0.998], axis=0)
+    middle, height = (low + high) / 2, float((high - low).max())
+    left, top, right, bottom = frame.getchannel("A").getbbox()
+    side = max(right - left, bottom - top) * 1.2
+    x, y = (left + right) / 2, (top + bottom) / 2
+    box = (x - side / 2, y - side / 2, x + side / 2, y + side / 2)
+
+    def camera(params: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+        # Rotation, shift in the picture, scale, and how near it is.
+        axes = Rotation.from_rotvec(params[:3]).as_matrix() @ _turned(0)
+        distance = height / params[6]
+        viewmat = np.eye(4)
+        viewmat[:3, :3] = axes
+        viewmat[:3, 3] = -axes @ middle + [0, 0, distance]
+        focal = size / 1.2 / height * np.exp(params[5]) * distance
+        u, v = size * (0.5 + params[3:5])
+        return viewmat, np.array([[focal, 0, u], [0, focal, v], [0, 0, 1.0]])
+
+    def picture(image: np.ndarray, alpha: np.ndarray, blur: float) -> np.ndarray:
+        # The outline counts as much as the colors, which differ a little.
+        planes = np.dstack([image, 2.0 * alpha]) / 255
+        return gaussian_filter(planes, (blur, blur, 0)).ravel()
+
+    params = np.array([0, 0, 0, 0, 0, 0, 0.4])
+    usual = np.array([0.35, 0.15, 0.1, 0.1, 0.1, 0.2, 0.3])  # sizes of the unknowns
+    bound = np.array([0.6, 0.3, 0.3, 0.3, 0.3, 0.5, 0.39])
+    for size, blur in ((96, 3.0), (192, 2.0)):
+        crop = frame.crop([round(b) for b in box]).resize((size, size), Image.BOX)
+        target = picture(
+            np.asarray(on_white(crop)), np.asarray(crop.getchannel("A")), blur
+        )
+
+        def misfit(params: np.ndarray) -> np.ndarray:
+            shown = picture(*_render(gaussians, *camera(params, size), size), blur)
+            prior = (params - [0, 0, 0, 0, 0, 0, 0.4]) / usual
+            return np.append((shown - target) / 0.1, 0.05 * size * prior)
+
+        def slopes(params: np.ndarray) -> np.ndarray:
+            steps = 0.04 * np.diag(usual)
+            changes = [misfit(params + step) - misfit(params - step) for step in steps]
+            return np.stack(changes, axis=1) / (2 * 0.04 * usual)
+
+        params = least_squares(
+            misfit,
+            params,
+            bounds=([*-bound[:6], 0.01], [*bound[:6], 0.79]),
+            x_scale=usual,
+            jac=slopes,
+            max_nfev=12,
+        ).x
+    viewmat, intrinsics = camera(params, size)
+    shown = _render(gaussians, viewmat, intrinsics, size)[1] > 127
+    both = np.stack([shown, np.asarray(crop.getchannel("A")) > 127])
+    if both.all(axis=0).sum() < 0.8 * both.any(axis=0).sum():
+        logger.warning(
+            "the asset does not match the first frame (cut in it?): taken as seen "
+            "right from the front, the head may be turned by some degrees"
+        )
+        return _turned(0)
+    # As seen by a far camera on the same line: turned to look straight at the center.
+    axes = viewmat[:3, :3]
+    ray = axes @ center + viewmat[:3, 3]
+    ray = ray / np.linalg.norm(ray)
+    turn = np.cross([0, 0, 1.0], ray)
+    turn = turn / max(np.linalg.norm(turn), 1e-9) * np.arccos(np.clip(ray[2], -1, 1))
+    return Rotation.from_rotvec(turn).as_matrix().T @ axes
+
+
+def _bridge(values: np.ndarray, turns: np.ndarray, steep: tuple[float, float]) -> None:
+    """Fills (T, N) values, in place, where the (T,) angles of the face to the camera are
+    too ``steep`` to read them (infinite without a face): from the frames around."""
+    times = np.arange(len(turns))
+    clear = turns <= steep[0]
+    share = np.clip((steep[1] - turns) / (steep[1] - steep[0]), 0, 1)
+    for column in values.T:
+        between = np.interp(times, times[clear], column[clear])
+        column[:] = share * column + (1 - share) * between
+
+
 def _measure(
-    tracked: np.ndarray,
+    tracked: list[np.ndarray | None],
+    poses: list[_Pose | None],
+    first: np.ndarray,
     placed: np.ndarray,
     center: np.ndarray,
+    nodes: Rotation,
     expression: _Expression,
-) -> tuple[_Motion, list[_Pose | None]]:
-    """The motion of the head shown by (T, 468, 2) landmarks, and its poses."""
-    poses = _poses(tracked, placed, center)
-    first = poses[0]
-    if first is None:
-        raise ValueError(
-            "no face was found in the first frame of the video, or it looks too far "
-            "away from the camera"
-        )
-    seen = np.array([pose is not None for pose in poses])
-    rotations = np.zeros((len(poses), 3))
-    amounts = np.zeros((len(poses), 6))
+) -> tuple[Rotation, np.ndarray]:
+    """(T,) rotations of the head from the first frame and (T, 6) amounts of expression,
+    from the landmarks and the poses at every frame.
+
+    Args:
+        first: (3, 3) axes of the camera at the first frame.
+        nodes: (T,) rotations of the head by the nodes.
+    """
+    known = np.array([pose is not None for pose in poses])
     turns = np.full(len(poses), np.inf)
+    changes = np.zeros((len(poses), 3))  # of the rotations by the nodes
+    amounts = np.zeros((len(poses), 6))
     facing = _facing(placed)
-    for t, pose in enumerate(poses):
+    for t, (points, pose) in enumerate(zip(tracked, poses, strict=True)):
         if pose is not None:
             turns[t] = pose.turn(facing)
-            rotations[t] = Rotation.from_matrix(first.axes.T @ pose.axes).as_rotvec()
-            amounts[t] = expression.read(
-                pose.misses(tracked[t], placed, center), pose.axes
-            )
-    # Short gaps are bridged, and the trust fades towards the long ones.
-    times = np.arange(len(poses))
-    start, end = READABLE_TURN
-    start = max(start, turns[0])  # the reference, whatever its angle
-    clear = turns <= start
-    read = np.clip((end - turns) / max(end - start, 1e-9), 0, 1)
-    read[clear] = 1
-    for column in rotations.T:
-        column[~seen] = np.interp(times[~seen], times[seen], column[seen])
-    for column in amounts.T:
-        between = np.interp(times, times[clear], column[clear])
-        column[:] = read * column + (1 - read) * between
-    gap = np.min(np.abs(times[:, None] - times[seen][None]), axis=1)
-    trust = (
-        _smooth((gap <= 2).astype(float), 1.0) if (gap > 2).any() else seen * 0 + 1.0
-    )
-    return _Motion(rotations, amounts - amounts[:1], trust), poses
+            rotation = Rotation.from_matrix(first.T @ pose.axes)
+            changes[t] = (nodes[t].inv() * rotation).as_rotvec()
+            amounts[t] = expression.read(pose.misses(points, placed, center), pose.axes)
+    if known[0]:
+        amounts = amounts - amounts[:1]
+    elif (clear := turns < STEEP_MOUTH[0]).any():
+        # The face of the asset is a guess, and not quite the one of the video: what
+        # always differs is its shape. Not so for how open the mouth is (the jaw, and
+        # the distance between the lips).
+        shape = np.median(amounts[clear], axis=0)
+        amounts[known, 3:] -= shape[3:]
+        amounts[known, 1:3] -= (shape[1] + shape[2]) / 2
+    if known[0]:  # nor is a face steeper than others if it is as in the first frame
+        turns = turns - max(0.0, turns[0] - STEEP_MOUTH[0])
+    turns[0] = 0  # there, the asset as it is
+    _bridge(changes, turns, STEEP_HEAD)
+    _bridge(amounts, turns, STEEP_MOUTH)
+    return nodes * Rotation.from_rotvec(_smooth(changes, 0.7)), _smooth(amounts, 1.0)
 
 
 # ----------------------------------------------------------------------
@@ -684,25 +793,27 @@ class _Head:
         eye = torch.eye(3).to(points)
         return points + self._bumps @ pull * self._near, eye + stretch
 
-    def pose(
-        self, posed: Gaussians, rotation: np.ndarray, moves: np.ndarray, trust: float
-    ) -> Gaussians:
-        """``posed``, the Gaussians moved by the nodes at a frame, with the head turned
-        by a (3,) rotation vector from the first frame and the face moved."""
+    def _moved(
+        self, posed: Gaussians, part: torch.Tensor
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Rotation and shift of a part of the Gaussians by the nodes."""
         rest = self.rest.positions
+        return _rigid(rest[part].double(), posed.positions[part].to(rest).double())
+
+    def turned(self, posed: list[Gaussians]) -> Rotation:
+        """(T,) rotations of the head from the first frame, by the nodes."""
+        return Rotation.from_matrix(
+            np.array([self._moved(gaussians, self.skull)[0] for gaussians in posed])
+        )
+
+    def pose(self, posed: Gaussians, head: Rotation, moves: np.ndarray) -> Gaussians:
+        """``posed``, the Gaussians moved by the nodes at a frame, with the ``head``
+        turned as given from the first frame and the face moved."""
         moved = posed.positions
-        body, shift = _rigid(
-            rest[self.base].double(), moved[self.base].double().to(rest.device)
-        )
-        nodes, _ = _rigid(
-            rest[self.skull].double(), moved[self.skull].double().to(rest.device)
-        )
-        # The head, by the nodes or by the face; then how it is turned from the body.
-        nodes, face = Rotation.from_matrix(nodes), Rotation.from_rotvec(rotation)
-        head = nodes * Rotation.from_rotvec(trust * (nodes.inv() * face).as_rotvec())
+        body, shift = self._moved(posed, self.base)
         bend = (Rotation.from_matrix(body).inv() * head).as_rotvec()
 
-        centers, stretch = self.express(trust * moves)
+        centers, stretch = self.express(moves)
         device = centers.device
         vectors = self.weight[:, None] * torch.as_tensor(bend, device=device)
         turns = torch.as_tensor(body, device=device) @ _turns(vectors)
@@ -788,23 +899,25 @@ def follow_face(
         device: Device of the renders.
 
     Raises:
-        ValueError: No face was found on the Gaussians or in the first frame.
+        ValueError: No face was found on the Gaussians or in the video.
     """
     rest = posed[0].to(device)
     placed = _place(rest, detector)
     center = placed[STABLE].mean(axis=0)
-    tracked = _track(frames, detector)
-    expression = _Expression(placed)
-    target, poses = _measure(tracked, placed, center, expression)
-    first = poses[0]
-    assert first is not None  # checked by _measure
+    expression, head = _Expression(placed), _Head(rest, placed)
+    nodes = head.turned(posed)
+    tracked, poses = _poses(frames, detector, placed, center, nodes)
     seen = [t for t, pose in enumerate(poses) if pose is not None]
-    pixels = first.scale * expression.eyes
+    if not seen:
+        raise ValueError(
+            "no face was found in the video, or it looks too far away from the camera"
+        )
+    pixels = float(np.median([poses[t].scale for t in seen])) * expression.eyes
     low, high = READABLE
     legible = float(np.clip((pixels - low) / (high - low), 0, 1))
     logger.info(
-        f"Face: seen in {len(seen)} of {len(frames)} frames, {pixels:.0f} pixels "
-        "between the eyes"
+        f"Face: seen in {len(seen)} of {len(frames)} frames, from frame {seen[0]}, "
+        f"{pixels:.0f} pixels between the eyes"
     )
     if legible < 1:
         logger.warning(
@@ -812,15 +925,21 @@ def follow_face(
             f"is kept ({high:.0f} pixels between the eyes are needed to read it)"
         )
 
-    head = _Head(rest, placed)
-    rotations = _smooth(target.rotations, 0.7)
-    amounts = expression.bounded(legible * _smooth(target.amounts, 1.0))
+    if poses[0] is not None:
+        first, ramp = poses[0].axes, 2
+    else:  # and the head gets more frames to go where the face says
+        first, ramp = _first_axes(rest, frames[0], center), 8
+    rotations, amounts = _measure(
+        tracked, poses, first, placed, center, nodes, expression
+    )
     # Nothing moves at the first frame.
-    ramp = np.minimum(np.arange(len(frames)) / 2, 1)[:, None]
-    rotations, amounts = rotations * ramp, amounts * ramp
+    ramp = np.minimum(np.arange(len(frames)) / ramp, 1)[:, None]
+    changes = (nodes.inv() * rotations).as_rotvec()
+    rotations = nodes * Rotation.from_rotvec(ramp * changes)
+    amounts = ramp * expression.bounded(legible * amounts)
 
     out = [posed[0]]
     for t in range(1, len(posed)):
         moves = expression(amounts[t])
-        out.append(head.pose(posed[t], rotations[t], moves, float(target.trust[t])))
+        out.append(head.pose(posed[t], rotations[t], moves))
     return out

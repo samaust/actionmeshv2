@@ -132,13 +132,19 @@ python inference/video_to_4d.py --input video.mp4 --matting birefnet --represent
   expressions leave in place (forehead, eyes, nose) give the rotation of the head; the lips and
   the chin then give six movements: the jaw opens, each lip moves, the mouth widens, smiles or
   goes to a side.
-- The face must be seen in the first frame. Where it is hidden or turned away for more than a
-  few frames, the head goes back to the motion of the nodes.
+- The face may be hidden in the first frame, e.g. of a person seen from behind, as long as the
+  splat has one, on any side, and the video shows it later. The camera of the first frame is then
+  found by matching a render of the splat to it, which needs the same framing in both (a person
+  cut by the edge of the video but whole on the splat is off by some more degrees). The face of
+  such a splat is a guess of the orbit model: it will not look like the one in the video. If you
+  can, rather start from a frame that shows it (`--start_frame`).
+- Where the face is hidden or close to profile, the nodes move the head, corrected as in the
+  frames around. The longer it stays so, the less exact.
 - The mouth needs pixels: its movements fade out as the outer corners of the eyes get from 50 to
   25 pixels apart in the video, and below that only the head turns. The video is read at its own
   resolution: a sharper one helps. Nor can the mouth be read close to profile (more than 50
   degrees): it goes from what was seen before to what is seen after.
 - The gaze, the eyelids and the eyebrows do not move, and there is nothing inside the mouth. A
   first frame with the lips slightly apart is better: a closed mouth has no opening to widen.
-- The log gives the number of frames where the face was seen. Without a face on the splat or in
-  the first frame, the option is ignored, with a warning.
+- The log gives the number of frames where the face was seen, and the first of them. Without a
+  face on the splat or in the video, the option is ignored, with a warning.
