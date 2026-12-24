@@ -83,6 +83,9 @@ that opens, or a change of light):
 python inference/video_to_4d.py --input assets/camel --asset assets/camel.ply --representation gaussians --skin --output output/camel_skin
 ```
 
+To animate a splat with a better likeness than one made from a single picture, see
+[Animate a splat fitted to a frozen orbit](orbit/README.md).
+
 > **Tip:** on a GPU with less memory, add `--low_vram` (`low_vram=True` in Python): same
 > results, slower.
 
