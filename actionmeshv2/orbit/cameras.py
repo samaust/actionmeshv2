@@ -23,6 +23,9 @@ WINDOW = 12  # COLMAP matches each frame with this many on both sides, around th
 # Degrees between the two frames COLMAP starts from, at each attempt (its default, 16, is
 # too much for some orbits: few details are still recognized at that angle)
 START_ANGLES = (8.0, 6.0, 4.0)
+# Threads of COLMAP. By default one per core, which can crash on a server with many: its
+# OpenBLAS has room for a few dozen.
+THREADS = min(16, os.cpu_count() or 1)
 HULL_SAMPLES = 600_000
 HULL_AGREEMENT = 0.97  # share of the masks a point of the subject is in
 PHOTO_OVERLAP = 0.92  # of the masks of the photo and the first frame, to be one view
@@ -230,21 +233,29 @@ def solve(
         database = os.path.join(folder, "database.db")
         reader = pycolmap.ImageReaderOptions()
         reader.camera_model = "SIMPLE_PINHOLE"
+        extraction = pycolmap.FeatureExtractionOptions()
+        extraction.num_threads = THREADS
         pycolmap.extract_features(
             database,
             images,
             camera_mode=pycolmap.CameraMode.PER_FOLDER,
             reader_options=reader,
+            extraction_options=extraction,
         )
         pairing = pycolmap.ImportedPairingOptions()
         pairing.match_list_path = pairs_file
-        pycolmap.match_image_pairs(database, pairing_options=pairing)
+        matching = pycolmap.FeatureMatchingOptions()
+        matching.num_threads = THREADS
+        pycolmap.match_image_pairs(
+            database, matching_options=matching, pairing_options=pairing
+        )
         sparse = os.path.join(folder, "sparse")
         os.makedirs(sparse)
         best = None
         for seed, angle in enumerate(START_ANGLES):
             options = pycolmap.IncrementalPipelineOptions()
             options.random_seed = seed
+            options.num_threads = THREADS
             options.mapper.init_min_tri_angle = angle
             models = pycolmap.incremental_mapping(database, images, sparse, options)
             for model in models.values():
