@@ -29,7 +29,10 @@ import os
 
 from actionmeshv2.pipeline import ActionMeshV2, ActionMeshV2Config, REPRESENTATIONS
 from actionmeshv2.representations.base import DEFAULT_FPS
-from actionmeshv2.representations.gaussians.representation import check_gaussians_file
+from actionmeshv2.representations.gaussians.representation import (
+    check_gaussians_file,
+    GaussiansConfig,
+)
 from actionmeshv2.representations.mesh.representation import (
     check_mesh_file,
     GLB_FORMATS,
@@ -81,6 +84,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Mesh: animated.glb as a glTF skin with 1,024 joints (lightest; up to 4 "
         "joints per vertex) or with one morph target per frame (exact, larger); "
         "default: %(default)s",
+    )
+    outputs.add_argument(
+        "--skin",
+        action="store_true",
+        help="3D Gaussians: move the asset's own Gaussians with the nodes, instead of "
+        "decoding new ones at every frame; keeps the detail of the asset (e.g. a face)",
     )
     outputs.add_argument(
         "--fps",
@@ -152,6 +161,8 @@ def _check_files(args: argparse.Namespace) -> None:
     refused."""
     if os.path.isfile(args.output):
         raise ValueError(f"--output must be a folder, {args.output} is a file")
+    if args.skin and args.representation != "gaussians":
+        raise ValueError("--skin needs --representation gaussians (meshes always are)")
     if args.asset is not None:
         if args.representation == "gaussians":
             check_gaussians_file(args.asset)
@@ -185,6 +196,7 @@ def main() -> None:
         verbose=not args.quiet,
         seed=args.seed,
         low_vram=args.low_vram,
+        gaussians=GaussiansConfig(skin=args.skin),
     )
     amv2.load_models(generate=args.asset is None)
     animation = amv2.animate(frames, args.asset)

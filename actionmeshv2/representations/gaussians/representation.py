@@ -12,7 +12,8 @@
   features lifted from renders of it (``features.py``), encoded by TripoSplat's VAE.
 - Animated asset: no deformation. At every frame, the first one included, the
   identity is decoded at the frame's nodes by the coupler and the VAE decoder, then
-  cleaned.
+  cleaned. With ``GaussiansConfig.skin``, the reference's own Gaussians are moved with
+  the nodes instead (``skinning.py``).
 
 TripoSplat works in a Z-up frame (``vae_from_model``). Its code comes from two git
 submodules, imported when the representation is created: TripoSplat (image-to-3DGS,
@@ -41,6 +42,7 @@ from actionmeshv2.representations.gaussians.gaussians import (
     load_ply,
     save_ply,
 )
+from actionmeshv2.representations.gaussians.skinning import skin_gaussians
 from PIL import Image
 from safetensors.torch import load_file
 from tensordict import TensorDict
@@ -80,6 +82,9 @@ class GaussiansConfig:
     num_views: int = 75  # renders whose features are lifted onto the points
     num_rigid_copies: int = 4  # P copies averaged into the identity
     copy_scale_range: tuple[float, float] = (0.9, 1.0)  # scale of each copy
+    # Move the reference's own Gaussians with the nodes (``skinning.py``) instead of
+    # decoding new ones at every frame: keeps the detail of a given asset
+    skin: bool = False
     # Node sequence post-processing
     smoothing: float = 0.5  # temporal smoothing of the node positions (0: off)
     # Gaussians generated in Video → 4D (TripoSplat image-to-3DGS)
@@ -111,7 +116,7 @@ class GaussiansAnimation(Animation):
     ``Animation``).
 
     Attributes:
-        frames: (T,) the Gaussians decoded at every frame.
+        frames: (T,) the Gaussians at every frame.
     """
 
     frames: list[Gaussians]
@@ -149,6 +154,7 @@ class GaussiansRepresentation(Representation):
     ):
         super().__init__(weights_dir, device, config, dtype, verbose, offload)
         self.triposplat_dir = triposplat_dir
+        self.decodes_frames = not config.skin
         self._triposplat, deg_models = _import_triposplat()
         self.encoder, self.decoder, self.decoder_gs = self._load_vae(deg_models)
         # TripoSplat's image encoders, in bfloat16.
@@ -441,10 +447,19 @@ class GaussiansRepresentation(Representation):
         rotations: torch.Tensor,
         animation: Animation,
     ) -> GaussiansAnimation:
-        """The identity decoded at every frame's nodes (see ``Representation.animate``;
-        Gaussians are not deformed, so ``node_indices`` is not used),
-        ``FRAMES_PER_DECODE`` frames at a time."""
+        """The identity decoded at every frame's nodes (see ``Representation.animate``),
+        ``FRAMES_PER_DECODE`` frames at a time; or, with ``config.skin``, the reference's
+        Gaussians moved with the nodes."""
         asset_from_model = torch.linalg.inv(reference.model_from_asset)
+        if self.config.skin:
+            posed = skin_gaussians(
+                reference.gaussians,
+                animation.node_indices,
+                positions,
+                rotations,
+            )
+            frames = [g.transformed(asset_from_model).to("cpu") for g in posed]
+            return GaussiansAnimation(**vars(animation), frames=frames)
         identity = animation.identity.to(self.device)
         frames = []
         with self._on_device(*self.coupling_models):

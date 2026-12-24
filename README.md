@@ -74,6 +74,15 @@ python inference/video_to_4d.py --input assets/kangaroo --asset assets/kangaroo.
 python inference/video_to_4d.py --input assets/camel --asset assets/camel.ply --representation gaussians --output output/camel
 ```
 
+By default, 3D Gaussians are decoded anew at every frame from a compressed identity, which
+loses fine detail such as a face. With `--skin`, the Gaussians of the asset itself are moved
+with the motion: every frame keeps their detail, but nothing new can appear (e.g. a mouth
+that opens, or a change of light):
+
+```bash
+python inference/video_to_4d.py --input assets/camel --asset assets/camel.ply --representation gaussians --skin --output output/camel_skin
+```
+
 > **Tip:** on a GPU with less memory, add `--low_vram` (`low_vram=True` in Python): same
 > results, slower.
 
