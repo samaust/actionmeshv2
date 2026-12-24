@@ -79,7 +79,7 @@ rendered), with 3 seeds each, pablodawson was better. All 6 orbits went all the 
 
 | | pablodawson | MATLOWAI | True orbit |
 |---|---|---|---|
-| PSNR, frames kept out (dB) | 26.2, 25.6, 27.5 | 26.0, 23.5, 21.8 | 35.0 |
+| PSNR, frames kept out (dB) | 26.2, 25.6, 27.5 | 26.0, 23.5, 21.8 | 35.5 |
 | Head, distance to the true one: front | 0.110 to 0.117 | 0.126 to 0.142 | |
 | Side | 0.142 to 0.155 | 0.170 to 0.228 | |
 | Back | 0.150 to 0.158 | 0.196 to 0.230 | |
