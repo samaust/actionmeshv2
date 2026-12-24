@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import sys
 
 import cv2
 import imageio.v2 as imageio
@@ -285,3 +286,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    # Everything is saved. Python's own exit can crash in pycolmap (segmentation fault),
+    # which would stop a script that checks for errors.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
