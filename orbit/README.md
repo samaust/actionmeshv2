@@ -74,6 +74,19 @@ python orbit/compare.py output/orbit/pablodawson output/orbit/matlowai --output 
   does not measure the likeness: an orbit can be perfectly frozen with another person's face.
 - `turntable.mp4`, in each folder, goes around the splat.
 
+In a test on one computer-generated person (a Rocketbox character, whose true orbit could be
+rendered), with 3 seeds each, pablodawson was better. All 6 orbits went all the way around.
+
+| | pablodawson | MATLOWAI | True orbit |
+|---|---|---|---|
+| PSNR, frames kept out (dB) | 26.2, 25.6, 27.5 | 26.0, 23.5, 21.8 | 35.0 |
+| Head, distance to the true one: front | 0.110 to 0.117 | 0.126 to 0.142 | |
+| Side | 0.142 to 0.155 | 0.170 to 0.228 | |
+| Back | 0.150 to 0.158 | 0.196 to 0.230 | |
+
+(LPIPS on the head, at the best matching angle: lower is closer. pablodawson turns
+counterclockwise seen from above, MATLOWAI clockwise.)
+
 `photo.png` is the subject at the full size of the video. It is one more view, with more detail
 than the orbit has, and gives the orbit its colors.
 
@@ -84,7 +97,7 @@ taken as a regular circle; `--cameras circle` does so directly.
 
 ```bash
 python inference/video_to_4d.py --input video.mp4 --matting birefnet --representation gaussians \
-  --asset output/orbit/matlowai/gaussians.ply --skin --max_frames 46 --output output/animated
+  --asset output/orbit/pablodawson/gaussians.ply --skin --max_frames 46 --output output/animated
 python rendering/render_gaussians.py --input output/animated/gaussians
 ```
 
