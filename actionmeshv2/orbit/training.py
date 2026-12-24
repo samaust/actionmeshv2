@@ -56,8 +56,8 @@ class TrainingConfig:
     noise: float = 5e5
     # The photo is drawn this often: it has the detail the orbit lost
     photo_share: float = 0.1
-    # Final clean-up
-    final_min_opacity: float = 0.05
+    # Final clean-up: only the Gaussians that faded; most stay faint, and add up
+    final_min_opacity: float = 0.005
     final_max_scale: float = 0.1
     seed: int = 0
 
