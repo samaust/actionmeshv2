@@ -120,7 +120,7 @@ frame.
 ActionMeshV2 moves the asset with 128 nodes, of which a head seen in full length gets fewer than
 ten: it turns by the wrong angle, the jaw lags behind the forehead, and the mouth does not move.
 `--face` gives the head to facial landmarks of the video instead, the body staying with the
-nodes and the neck bending between the two:
+nodes and the neck bending between the two (a collar stays with the body):
 
 ```bash
 pip install mediapipe
@@ -146,5 +146,6 @@ python inference/video_to_4d.py --input video.mp4 --matting birefnet --represent
   degrees): it goes from what was seen before to what is seen after.
 - The gaze, the eyelids and the eyebrows do not move, and there is nothing inside the mouth. A
   first frame with the lips slightly apart is better: a closed mouth has no opening to widen.
+  And with the eyes open: if it falls in a blink, they stay closed (`--start_frame`).
 - The log gives the number of frames where the face was seen, and the first of them. Without a
   face on the splat or in the video, the option is ignored, with a warning.

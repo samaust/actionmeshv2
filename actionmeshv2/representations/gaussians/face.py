@@ -8,8 +8,8 @@ one, and the expression stays that of the first frame. Here facial landmarks (Me
 1. the landmarks are placed on the Gaussians, triangulated from renders of the head;
 2. at every frame of the video, those that expressions leave in place give the head's
    rotation, and what is left at the others is the expression;
-3. the head turns as one solid piece on the neck, which bends between it and the body
-   moved by the nodes; a few points move the lips and the jaw.
+3. the head turns as one solid piece, and the neck, moved by the nodes, by a part of what
+   this corrects; a few points move the lips and the jaw.
 
 Everything is relative to the first frame, where nothing moves. The face need not be seen
 there, only on the asset, from any side, and at some frame: the camera of the first frame is
@@ -734,11 +734,12 @@ class _Head:
     """The part of the Gaussians that follows the face.
 
     Args:
-        rest: The Gaussians at the first frame.
+        posed: (T,) the Gaussians at every frame, moved by the nodes.
+        rest: Those of the first frame, on the device to use.
         placed: (468, 3) landmarks on them.
     """
 
-    def __init__(self, rest: Gaussians, placed: np.ndarray):
+    def __init__(self, posed: list[Gaussians], rest: Gaussians, placed: np.ndarray):
         positions = rest.positions.double()
         device = positions.device
 
@@ -759,16 +760,18 @@ class _Head:
         away = away - away[near].mean(dim=0)
         around = away.norm(dim=1) / self.height
 
-        # From the body, moved by the nodes, to the head: over the neck.
+        # Over the neck, the correction of the nodes comes in; from the chin, one solid
+        # piece takes over.
         inside = 1 - _step((around - 0.75) / 0.25)
         weight = _step((level + 0.62) / 0.5) * inside
         self.indices = (weight > 0).nonzero()[:, 0]
         self.weight = weight[self.indices]
+        self.solid = (_step((level + 0.2) / 0.17) * inside)[self.indices]
         neck = solid & (around < 0.5) & (level > -0.62) & (level < -0.2)
         if int(neck.sum()) < 20:
             raise ValueError("no neck was found under the face")
-        self.base = (solid & (around < 0.9) & (level > -1.0) & (level < -0.5)).nonzero()
-        self.base = self.base[:, 0]
+        self.neck = neck.nonzero()[:, 0]
+        chest = solid & (around < 0.9) & (level > -1.0) & (level < -0.5)
         self.skull = near.nonzero()[:, 0]
         middle = positions[neck].mean(dim=0)
         rise = float((middle - tensor(placed[CHIN])) @ tensor(up))
@@ -789,6 +792,32 @@ class _Head:
         self._solve = torch.linalg.inv(between + 1e-3 * eye)[:, : len(MOVING)]
         gap = offsets.norm(dim=-1).amin(dim=1) / (0.5 * self.eyes)
         self._near = (1.6 - gap).clamp(0, 1)[:, None]
+
+        # What is near the head without going with it (a collar) stays with the body.
+        follows = self._follows(posed, chest.nonzero()[:, 0])
+        ours = _step((follows - 0.4) / 0.25)
+        self.weight = self.weight * follows
+        self.solid = self.solid * ours
+        self._near = self._near * ours[:, None]
+
+    def _follows(self, posed: list[Gaussians], chest: torch.Tensor) -> torch.Tensor:
+        """(N,) how much the nodes move the Gaussians with the head, 1, or with the
+        chest, 0; 1 if these do not part."""
+        points = self.part.positions.double()
+        along = torch.zeros(len(points)).to(points)
+        apart = torch.zeros(len(points)).to(points)
+        for gaussians in posed:
+            moved = gaussians.positions.to(points.device)[self.indices].double()
+            (a, p), (b, q) = (
+                (torch.as_tensor(x).to(points) for x in self._moved(gaussians, part))
+                for part in (self.skull, chest)
+            )
+            body = points @ b.T + q
+            way = points @ a.T + p - body
+            along += ((moved - body) * way).sum(dim=1)
+            apart += way.square().sum(dim=1)
+        least = len(posed) * (0.03 * self.height) ** 2
+        return ((along + least) / (apart + least)).clamp(0, 1)
 
     def express(self, moves: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
         """(N, 3) centers of the head's Gaussians with (M, 3) moves of the landmarks of
@@ -815,28 +844,42 @@ class _Head:
             np.array([self._moved(gaussians, self.skull)[0] for gaussians in posed])
         )
 
-    def pose(self, posed: Gaussians, head: Rotation, moves: np.ndarray) -> Gaussians:
-        """``posed``, the Gaussians moved by the nodes at a frame, with the ``head``
-        turned as given from the first frame and the face moved."""
+    def pose(
+        self, posed: Gaussians, nodes: Rotation, head: Rotation, moves: np.ndarray
+    ) -> Gaussians:
+        """``posed``, the Gaussians moved by the nodes at a frame, with the head turned
+        from the first frame as given instead of as by the ``nodes``, and the face moved.
+        """
         moved = posed.positions
-        body, shift = self._moved(posed, self.base)
-        bend = (Rotation.from_matrix(body).inv() * head).as_rotvec()
+        neck, shift = self._moved(posed, self.neck)
+        change = (head * nodes.inv()).as_rotvec()
 
         centers, stretch = self.express(moves)
         device = centers.device
-        vectors = self.weight[:, None] * torch.as_tensor(bend, device=device)
-        turns = torch.as_tensor(body, device=device) @ _turns(vectors)
-        pivot = torch.as_tensor(self.pivot, device=device)
-        anchor = torch.as_tensor(body @ self.pivot + shift, device=device)
-        centers = torch.einsum("nij,nj->ni", turns, centers - pivot) + anchor
 
-        # The body where the neck starts, and this from a little above.
-        ours = _step(self.weight / 0.3)[:, None]
-        theirs = posed.subset(self.indices.to(moved.device)).to(device)
-        centers = ours * centers + (1 - ours) * theirs.positions.double()
+        def tensor(x: np.ndarray) -> torch.Tensor:
+            return torch.as_tensor(x, dtype=torch.float64, device=device)
+
+        pivot, anchor = tensor(self.pivot), tensor(neck @ self.pivot + shift)
         part = _stretched(self.part, stretch)
-        spin = _quaternion_multiply(_quaternions(turns), part.rotations.double())
-        spin = _blend(theirs.rotations.double(), spin, ours)
+        shapes = part.rotations.double()
+
+        # The neck, and the clothes around it, stay as the nodes move them but for the
+        # correction: they need not turn as much as the head does.
+        theirs = posed.subset(self.indices.to(moved.device)).to(device)
+        turns = _turns(self.weight[:, None] * tensor(change))
+        around = theirs.positions.double() - anchor
+        around = torch.einsum("nij,nj->ni", turns, around) + anchor
+        back = self.part.rotations.double() * tensor([1, -1, -1, -1])
+        spin = _quaternion_multiply(_quaternions(turns), theirs.rotations.double())
+        spin = _quaternion_multiply(_quaternion_multiply(spin, back), shapes)
+
+        # The head.
+        ours = self.solid[:, None]
+        whole = tensor(head.as_matrix())
+        centers = ours * ((centers - pivot) @ whole.T + anchor) + (1 - ours) * around
+        turned = _quaternions(whole[None]).expand(len(centers), 4)
+        spin = _blend(spin, _quaternion_multiply(turned, shapes), ours)
 
         out = Gaussians(
             moved.clone(),
@@ -913,7 +956,7 @@ def follow_face(
     rest = posed[0].to(device)
     placed = _place(rest, detector)
     center = placed[STABLE].mean(axis=0)
-    expression, head = _Expression(placed), _Head(rest, placed)
+    expression, head = _Expression(placed), _Head(posed, rest, placed)
     nodes = head.turned(posed)
     tracked, poses = _poses(frames, detector, placed, center, nodes)
     seen = [t for t, pose in enumerate(poses) if pose is not None]
@@ -950,5 +993,5 @@ def follow_face(
     out = [posed[0]]
     for t in range(1, len(posed)):
         moves = expression(amounts[t])
-        out.append(head.pose(posed[t], rotations[t], moves))
+        out.append(head.pose(posed[t], nodes[t], rotations[t], moves))
     return out
