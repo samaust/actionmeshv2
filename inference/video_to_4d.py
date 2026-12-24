@@ -30,6 +30,11 @@ import os
 
 from actionmeshv2.pipeline import ActionMeshV2, ActionMeshV2Config, REPRESENTATIONS
 from actionmeshv2.representations.base import DEFAULT_FPS
+from actionmeshv2.representations.gaussians.face import (
+    follow_face,
+    FaceLandmarker,
+    WEIGHTS as LANDMARKER_WEIGHTS,
+)
 from actionmeshv2.representations.gaussians.representation import (
     check_gaussians_file,
     GaussiansConfig,
@@ -102,6 +107,12 @@ def _parser() -> argparse.ArgumentParser:
         "decoding new ones at every frame; keeps the detail of the asset (e.g. a face)",
     )
     outputs.add_argument(
+        "--face",
+        action="store_true",
+        help="With --skin: turn the head and move the mouth with facial landmarks of the "
+        "video, which the nodes follow poorly (needs mediapipe)",
+    )
+    outputs.add_argument(
         "--fps",
         type=float,
         default=None,
@@ -145,6 +156,12 @@ def _parser() -> argparse.ArgumentParser:
         "default: %(default)s)",
     )
     models.add_argument(
+        "--landmarker",
+        default=LANDMARKER_WEIGHTS,
+        help="MediaPipe Face Landmarker weights, for --face (HF repo or folder; default: "
+        "%(default)s)",
+    )
+    models.add_argument(
         "--local_dir",
         help="Download folder of the weights (default: the Hugging Face cache)",
     )
@@ -173,6 +190,8 @@ def _check_files(args: argparse.Namespace) -> None:
         raise ValueError(f"--output must be a folder, {args.output} is a file")
     if args.skin and args.representation != "gaussians":
         raise ValueError("--skin needs --representation gaussians (meshes always are)")
+    if args.face and not args.skin:
+        raise ValueError("--face needs --skin")
     if args.asset is not None:
         if args.representation == "gaussians":
             check_gaussians_file(args.asset)
@@ -198,6 +217,9 @@ def main() -> None:
     frames = preprocess_frames(frames, remover)
     del remover  # frees its GPU memory
 
+    # Before the rest is loaded, in case mediapipe is missing.
+    landmarker = FaceLandmarker(args.landmarker, args.local_dir) if args.face else None
+
     amv2 = ActionMeshV2.from_pretrained(
         args.weights,
         representation=args.representation,
@@ -213,6 +235,13 @@ def main() -> None:
     )
     amv2.load_models(generate=args.asset is None)
     animation = amv2.animate(frames, args.asset)
+    if landmarker is not None:
+        try:
+            animation.frames = follow_face(
+                animation.frames, frames, landmarker, args.device
+            )
+        except ValueError as error:  # the animation is not lost
+            logger.warning(f"--face is ignored: {error}")
     if args.representation == "gaussians":
         animation.save(args.output)
     else:

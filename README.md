@@ -50,6 +50,7 @@ The weights are downloaded from Hugging Face on first use (into its cache, or `-
 | DINOv2 (video encoder) | [facebook/dinov2-large](https://huggingface.co/facebook/dinov2-large) |
 | TripoSG (meshes: VAE, image-to-3D) | [VAST-AI/TripoSG](https://huggingface.co/VAST-AI/TripoSG) |
 | TripoSplat (3D Gaussians only: VAE, image-to-3D, DINOv3, FLUX.2 VAE encoder) | [VAST-AI/TripoSplat](https://huggingface.co/VAST-AI/TripoSplat) |
+| Face Landmarker (3D Gaussians with `--face` only) | [litert-community/MediaPipe-FaceLandmarker](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker) |
 | RMBG-1.4 (the mask of frames without alpha) | [briaai/RMBG-1.4](https://huggingface.co/briaai/RMBG-1.4) |
 
 ## Quick start
@@ -81,6 +82,15 @@ that opens, or a change of light):
 
 ```bash
 python inference/video_to_4d.py --input assets/camel --asset assets/camel.ply --representation gaussians --skin --output output/camel_skin
+```
+
+With `--face` too, the head turns and the mouth moves with facial landmarks of the video
+([MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)), which the
+motion model follows poorly on a person seen in full length. See
+[what it needs, and its limits](orbit/README.md#the-face). It takes one more package:
+
+```bash
+pip install mediapipe
 ```
 
 To animate a splat with a better likeness than one made from a single picture, see

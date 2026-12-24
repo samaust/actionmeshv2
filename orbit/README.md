@@ -114,3 +114,31 @@ least 16 are needed.
 If the first frame was picked with `--start_frame`, give the same one here. The Gaussians keep
 their colors and nothing new appears: wrinkles, light and expressions stay those of the first
 frame.
+
+### The face
+
+ActionMeshV2 moves the asset with 128 nodes, of which a head seen in full length gets fewer than
+ten: it turns by the wrong angle, the jaw lags behind the forehead, and the mouth does not move.
+`--face` gives the head to facial landmarks of the video instead, the body staying with the
+nodes and the neck bending between the two:
+
+```bash
+pip install mediapipe
+python inference/video_to_4d.py --input video.mp4 --matting birefnet --representation gaussians \
+  --asset output/orbit/pablodawson/gaussians.ply --skin --face --max_frames 46 --output output/animated
+```
+
+- The landmarks are placed on the splat from renders around its head. In the video, those that
+  expressions leave in place (forehead, eyes, nose) give the rotation of the head; the lips and
+  the chin then give six movements: the jaw opens, each lip moves, the mouth widens, smiles or
+  goes to a side.
+- The face must be seen in the first frame. Where it is hidden or turned away for more than a
+  few frames, the head goes back to the motion of the nodes.
+- The mouth needs pixels: its movements fade out as the outer corners of the eyes get from 50 to
+  25 pixels apart in the video, and below that only the head turns. The video is read at its own
+  resolution: a sharper one helps. Nor can the mouth be read close to profile (more than 50
+  degrees): it goes from what was seen before to what is seen after.
+- The gaze, the eyelids and the eyebrows do not move, and there is nothing inside the mouth. A
+  first frame with the lips slightly apart is better: a closed mouth has no opening to widen.
+- The log gives the number of frames where the face was seen. Without a face on the splat or in
+  the first frame, the option is ignored, with a warning.
