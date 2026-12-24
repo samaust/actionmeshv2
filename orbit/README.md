@@ -36,7 +36,14 @@ settings and the prompt of each, and `photo.png`, for step 3.
 
 ## 2. The orbits
 
-Make them where you run MiniMax H3, e.g. in ComfyUI. Save them with little compression.
+In ComfyUI, with [orbit_pablodawson.json](comfyui/orbit_pablodawson.json) and
+[orbit_matlowai.json](comfyui/orbit_matlowai.json): the official workflows of H3, with the LoRA,
+sizes, frames and steps set. On a rented GPU (24 GB or more),
+[setup.sh](comfyui/setup.sh) downloads the models and puts the prompts in the workflows:
+
+```bash
+curl -sL https://raw.githubusercontent.com/samaust/actionmeshv2/orbit-splats/orbit/comfyui/setup.sh | bash
+```
 
 ## 3. Splats, and which orbit is better
 
