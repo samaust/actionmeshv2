@@ -770,7 +770,6 @@ class _Head:
         neck = solid & (around < 0.5) & (level > -0.62) & (level < -0.2)
         if int(neck.sum()) < 20:
             raise ValueError("no neck was found under the face")
-        self.neck = neck.nonzero()[:, 0]
         chest = solid & (around < 0.9) & (level > -1.0) & (level < -0.5)
         self.skull = near.nonzero()[:, 0]
         middle = positions[neck].mean(dim=0)
@@ -795,7 +794,7 @@ class _Head:
 
         # What is near the head without going with it (a collar) stays with the body.
         follows = self._follows(posed, chest.nonzero()[:, 0])
-        ours = _step((follows - 0.4) / 0.25)
+        ours = _step((follows - 0.55) / 0.25)
         self.weight = self.weight * follows
         self.solid = self.solid * ours
         self._near = self._near * ours[:, None]
@@ -851,7 +850,7 @@ class _Head:
         from the first frame as given instead of as by the ``nodes``, and the face moved.
         """
         moved = posed.positions
-        neck, shift = self._moved(posed, self.neck)
+        skull, shift = self._moved(posed, self.skull)
         change = (head * nodes.inv()).as_rotvec()
 
         centers, stretch = self.express(moves)
@@ -860,7 +859,7 @@ class _Head:
         def tensor(x: np.ndarray) -> torch.Tensor:
             return torch.as_tensor(x, dtype=torch.float64, device=device)
 
-        pivot, anchor = tensor(self.pivot), tensor(neck @ self.pivot + shift)
+        pivot, anchor = tensor(self.pivot), tensor(skull @ self.pivot + shift)
         part = _stretched(self.part, stretch)
         shapes = part.rotations.double()
 
@@ -874,7 +873,7 @@ class _Head:
         spin = _quaternion_multiply(_quaternions(turns), theirs.rotations.double())
         spin = _quaternion_multiply(_quaternion_multiply(spin, back), shapes)
 
-        # The head.
+        # The head, turned at the top of the neck, where the nodes put it.
         ours = self.solid[:, None]
         whole = tensor(head.as_matrix())
         centers = ours * ((centers - pivot) @ whole.T + anchor) + (1 - ours) * around
