@@ -298,6 +298,10 @@ views = {
     "ball": (mo["ball_center"][0], 2 * motion.BALL[0], 12, mesh),
 }
 for name, (middle, height, up, hide) in views.items():
+    if name == "ball":  # it will turn: no light of one side on it
+        bg.inputs[1].default_value = 1.0
+        for o in bpy.data.objects:
+            o.hide_render = o.type == "LIGHT" or o.hide_render
     fov, up = math.radians(33.4), math.radians(up)
     distance = height / 2 / 0.86 / math.tan(fov / 2)
     for i in range(73):
