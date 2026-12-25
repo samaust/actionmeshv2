@@ -147,10 +147,11 @@ place of the ball measured with the others:
 
 | | Position | Long axis of the ball |
 |---|---|---|
-| `scene_to_4d.py` | 9 / 4 cm | 25 / 10 degrees |
+| `scene_to_4d.py` | 7 / 2 cm | 15 / 11 degrees |
 | Both in one splat, `video_to_4d.py --skin` | 12 / 119 cm | |
 
-Nearly all of the error is in the depth, and the release is found 2 frames early. While a hand hides
+The error is mostly in the depth while it is held: the ball starts 16 cm too far, as the fingers it
+hides are missing from the splat of the thrower. The release is found 2 frames early. While a hand hides
 most of the ball, its rotation can be wrong for a few frames.
 
 Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
