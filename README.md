@@ -127,8 +127,10 @@ orientation, place and size.
   first, e.g. one after the throw. A splat made from the first frame lacks the fingers that the object
   hides, and they tell how far it is: without them, a ball started 19 cm off in a rendered hold, 2 cm
   with a later frame. What comes before frame N is generated backwards, as ActionMeshV2 starts from a
-  known first frame. On a real throw (below) the character is better, not the ball: compare both.
-- **Then.** ActionMeshV2 moves the character. The object goes with what holds it, up to the frame
+  known first frame.
+- **Then.** ActionMeshV2 moves the character. Its motion drifts from the video, so the nodes are moved
+  to match its outline and colors in every frame (`--no_follow`: not). The object goes with what holds
+  it, its depth corrected steadily by its size in the video, up to the frame
   where a parabola and a free spin (with its wobble) explain the video better. A second catch is
   not looked for.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
@@ -166,18 +168,20 @@ thrower. The next frames do not correct this: the depth of the animated hands dr
 release is found 2 frames early, the spin starts at the right one. While a hand hides most of the ball,
 it turns with the hand.
 
-With a splat of the thrower from a later frame, hands empty (`--asset_frame`; the ball leaves his hand
-at frame 27), the ball while held / in flight, and the overlap of the outlines of the thrower with those
-in the other cameras:
+These are with the motion of ActionMeshV2 as it is. It drifts away from the video, forwards and
+backwards, the more so the further from the frame of the splat. With the splat of the thrower from
+another frame (`--asset_frame`; the ball leaves his hand at frame 27), and the corrections:
 
-| Splat from frame | First frame | Held / in flight | Thrower, mean (worst) |
-|---|---|---|---|
-| 0 | 16 cm | 7 / 2 cm | 70% (54%) |
-| 30 | 4 cm | 21 / 16 cm | 81% (68%) |
-| 38 | 39 cm | 15 / 8 cm | 78% (63%) |
+| Splat from frame | Corrected | Outline of the thrower in the video | Ball: first frame | Held / in flight |
+|---|---|---|---|---|
+| 0 | no | 67% | 16 cm | 7 / 2 cm |
+| 0 | yes | 95% | 16 cm | 7 / 2 cm |
+| 30 | no | 87% | 4 cm | 21 / 16 cm |
+| 30 | yes | 96% | 7 cm | 7 / 2 cm |
 
-The motion of the thrower drifts away from that of the video, forwards and backwards, the more so the
-further from the frame of his splat; the ball goes with his hand.
+The thrower is closer in 3D as well: from 6.9 to 4.6 cm to a splat of his true pose at frame 30 (splat
+from frame 0), from 3.9 to 2.9 cm at frame 0 (splat from frame 30). These corrections were measured on a
+CPU, on the saved motion of a run, with a third of the Gaussians.
 
 Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
 

@@ -2,7 +2,7 @@
 throws, or that move beside it.
 
 ActionMeshV2 moves one asset. Here it moves the main one alone, the others masked out of
-its frames. Each object is then put into the scene by its picture in the first frame
+its frames, and this motion is corrected with the video (``following``). Each object is then put into the scene by its picture in the first frame
 (``matching``), and followed through the video (``tracking``). Everything is in the frame
 of the main asset: Y-up, seen from the front (+Z) in the frame of the video that shows its
 pose.
@@ -17,6 +17,7 @@ import numpy as np
 import torch
 from actionmeshv2.nodes import select_nodes
 from actionmeshv2.pipeline import ActionMeshV2
+from actionmeshv2.representations.gaussians.following import follow_video
 from actionmeshv2.representations.gaussians.gaussians import (
     Gaussians,
     load_ply,
@@ -153,6 +154,7 @@ def animate_scene(
     objects: list[SceneObject],
     fov: float,
     asset_frame: int = 0,
+    follow: bool = True,
 ) -> Scene:
     """Animate an asset, and rigid objects beside it, to follow a video of all of them,
     by a camera that does not move.
@@ -167,6 +169,7 @@ def animate_scene(
         asset_frame: One where nothing hides the main asset has all of the hand that
             holds an object, which tells how far the object is. But the motion drifts
             with the distance from this frame.
+        follow: Correct the motion of the main asset with the pictures.
     """
     for item in objects:
         if not item.masks[0].any():
@@ -181,6 +184,20 @@ def animate_scene(
     posed = animation.frames[asset_frame].to(device)
     camera, overlap = match_camera(posed, alone[asset_frame], around, fov)
     _check("the main asset", overlap, asset_frame)
+    if follow:
+        others = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
+        animation.frames, animation.node_positions, animation.node_rotations = (
+            follow_video(
+                animation.frames,
+                animation.node_positions,
+                animation.node_rotations,
+                alone,
+                others,
+                camera,
+                asset_frame,
+                device,
+            )
+        )
     main = animation.frames[0].to(device)
     tracks = []
     for item in objects:

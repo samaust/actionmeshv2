@@ -76,6 +76,13 @@ def _parser() -> argparse.ArgumentParser:
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
     video.add_argument("--max_frames", type=int, help="At most this many frames")
 
+    video.add_argument(
+        "--no_follow",
+        action="store_true",
+        help="Keep the motion of the character as ActionMeshV2 generates it, instead of "
+        "moving it to match its outline and colors in the video",
+    )
+
     models = parser.add_argument_group("models")
     models.add_argument(
         "--weights",
@@ -174,7 +181,14 @@ def main() -> None:
     )
     amv2.load_models()
     scene = animate_scene(
-        amv2, frames, args.asset, masks, objects, args.fov, asset_frame
+        amv2,
+        frames,
+        args.asset,
+        masks,
+        objects,
+        args.fov,
+        asset_frame,
+        not args.no_follow,
     )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")
