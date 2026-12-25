@@ -15,10 +15,11 @@ found from the pictures with ``matching.Matcher``:
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
-from actionmeshv2.representations.gaussians.matching import Camera, Matcher
+from actionmeshv2.representations.gaussians.matching import Camera, Matcher, MEDIUM
 from PIL import Image
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
@@ -66,14 +67,15 @@ class Track:
 @dataclass
 class _Sight:
     """What the picture of a frame tells: ``count`` rotations to the camera, their
-    costs, the pixels of the middle of the object, and its depth, for each. And the
-    share of the object that is seen, about."""
+    costs, the pixels of the middle of the object, and its depth, for each. The share of
+    the object that is seen, about. And what compares other rotations to the picture."""
 
     costs: np.ndarray
     rotations: np.ndarray
     centers: np.ndarray
     depths: np.ndarray
     share: float
+    compare: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None
 
 
 def track_object(
@@ -225,10 +227,23 @@ def _look(
         centers = np.array([matcher.center(params) for _, _, params in found])
         scales = np.array([matcher.scale(params, depth) for _, _, params in found])
         found_depths = depth * scale / scales
-        sights.append(_Sight(costs, rotations, centers, found_depths, share))
+        compare = partial(_compared, matcher, depth, scale)
+        sights.append(_Sight(costs, rotations, centers, found_depths, share, compare))
         depth = float(np.clip(sights[-1].depths[0], 0.8 * depth, 1.25 * depth))
         before = list(rotations[:3])
     return sights
+
+
+def _compared(
+    matcher: Matcher, depth: float, scale: float, rotation: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """(2,) costs and (2, 3, 3) rotations to the camera: a given one, and the one that
+    matches the picture best around it."""
+    start = matcher.starts(rotation[None], depth, scale)[0]
+    cost, refined, params = matcher.refine(rotation, start, depth, MEDIUM, 8)
+    views = matcher.view(rotation, params, depth)[None]
+    given = float((matcher.compare(views, MEDIUM) ** 2).sum())
+    return np.array([given, cost]), np.stack([rotation, refined])
 
 
 # ----------------------------------------------------------------------
@@ -361,19 +376,18 @@ def _rotations(
     seen = [t for t, sight in enumerate(sights) if sight is not None]
     choices = [axes.T @ sights[t].rotations for t in seen]
     noise = np.median([sights[t].costs[0] for t in seen[1:]] or [1.0])
-    losses = [
-        min(sights[t].share, 1.0)
-        * (sights[t].costs - sights[t].costs.min())
-        / (0.15 * noise)
-        for t in seen
-    ]
-    # Held, it turns about as what holds it: one more choice, and a reason to choose.
+    losses = []
+    # Held, it turns about as what holds it: more choices, and a reason to choose.
     for k, t in enumerate(seen):
-        if 0 < t <= released:
+        costs, shown = sights[t].costs, min(sights[t].share, 1.0)
+        held = 0 < t <= released
+        if held:
             grip = turns[t] @ first
-            shown = min(sights[t].share, 1.0)
-            choices[k] = np.concatenate([choices[k], grip[None]])
-            losses[k] = np.append(losses[k], 2 * shown)
+            more, others = sights[t].compare(axes @ grip)
+            costs = np.append(costs, more)
+            choices[k] = np.concatenate([choices[k], axes.T @ others])
+        losses.append(shown * (costs - costs.min()) / (0.15 * noise))
+        if held:
             slips = Rotation.from_matrix(choices[k] @ grip.T).magnitude()
             slips = np.minimum((np.degrees(slips) / SLIP) ** 2, OUTLIER)
             losses[k] += (1.2 - shown) * slips  # mostly when little of it is seen
