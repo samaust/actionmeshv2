@@ -42,6 +42,8 @@ OUTLIER = 6.0  # errors past which a frame counts no more
 HELD_TURN, FREE_TURN, FAST = 25.0, 15.0, 120.0
 RELEASE_TURN = 60.0  # the same when it is released
 SPIN_ERROR = 10.0  # of the rotation of a frame
+SPINS = np.radians(np.arange(-140, 141, 20))  # about its own axis, per frame
+STARTS = 16  # motions refined
 STEADY, UNSTEADY = 5, 20.0  # frames needed to fit a spin, and degrees off to refuse it
 SLIP = 30.0  # degrees by which an object may turn in a hand
 
@@ -113,7 +115,8 @@ def track_object(
     centers = path.copy()
     held = np.arange(len(frames)) <= released
     centers[held] = _as_seen(holds[hold].centers, sights, camera, held)[held]
-    rotations = _rotations(sights, first, holds[hold].turns, released, camera)
+    axis = _own_axis(solid)
+    rotations = _rotations(sights, first, holds[hold].turns, released, camera, axis)
 
     matrices = np.tile(np.eye(4), (len(frames), 1, 1))
     matrices[:, :3, :3] = scale * rotations
@@ -363,6 +366,7 @@ def _rotations(
     turns: np.ndarray,
     released: int,
     camera: Camera,
+    axis: np.ndarray,
 ) -> np.ndarray:
     """(T, 3, 3) rotations of the object in the scene: of those that match each picture,
     the ones that make it turn the most steadily; with what holds it, or steadily, where
@@ -371,6 +375,7 @@ def _rotations(
     Args:
         first: (3, 3) its rotation at the first frame.
         turns: (T, 3, 3) rotations from it of what holds the object.
+        axis: (3,) that of the object about which it is the most symmetric.
     """
     axes = camera.viewmat[:3, :3]
     seen = [t for t, sight in enumerate(sights) if sight is not None]
@@ -428,20 +433,27 @@ def _rotations(
     spin = None
     if len(free) >= STEADY:
         times = np.array([seen[k] for k in free])
-        spin = _spin(times, [choices[k] for k in free], [losses[k] for k in free])
+        spin = _spin(times, [choices[k] for k in free], [losses[k] for k in free], axis)
     if spin is not None and released > 0 and released in known:
         # The spin starts from the last rotation held.
         k = seen.index(released)
         gaps = Rotation.from_matrix(choices[k] @ spin(np.array([released]))[0].T)
         gaps = np.minimum((np.degrees(gaps.magnitude()) / SLIP) ** 2, OUTLIER)
         known[released] = choices[k][(losses[k] + gaps).argmin()]
+    begins = released  # last frame before the spin: the fingers may still turn it
+    if spin is not None:
+        for k in free:
+            gaps = Rotation.from_matrix(choices[k] @ spin(np.array([seen[k]]))[0].T)
+            if np.degrees(gaps.magnitude().min()) < 2.5 * SPIN_ERROR:
+                break
+            begins = seen[k]
     out = np.empty((len(sights), 3, 3))
     for t in range(len(sights)):
-        if spin is not None and t > released:
+        if spin is not None and t > begins:
             out[t] = spin(np.array([t]))[0]
         elif t in known:
             out[t] = known[t]
-        if t in known or (spin is not None and t > released):
+        if t in known or (spin is not None and t > begins):
             continue
         before = max(s for s in seen if s < t)
         after = min((s for s in seen if s > t), default=None)
@@ -464,17 +476,30 @@ def _rotations(
     return out
 
 
+def _own_axis(points: np.ndarray) -> np.ndarray:
+    """(3,) the axis about which (N, 3) points are the most symmetric: the long one of a
+    football, the short one of a disc."""
+    values, axes = np.linalg.eigh(np.cov(points.T))
+    long = values[2] / values[1] > values[1] / values[0]
+    return axes[:, 2 if long else 0]
+
+
 def _spin(
-    times: np.ndarray, choices: list[np.ndarray], losses: list[np.ndarray]
+    times: np.ndarray,
+    choices: list[np.ndarray],
+    losses: list[np.ndarray],
+    axis: np.ndarray,
 ) -> Callable[[np.ndarray], np.ndarray] | None:
-    """The rotations of a free object, as a function of the frames: a spin that changes
-    slowly (the nose of a ball follows its path), the one that explains (F,) frames best.
-    None if it does not explain most of them.
+    """The rotations of a free object, as a function of the frames, that explain (F,)
+    frames best. It turns as a top does: about its own axis, which itself turns about a
+    fixed direction (a ball that wobbles), or one that changes slowly (the nose of a ball
+    follows its path). None if this does not explain most of the frames.
 
     Args:
         times: (F,) frames, in order.
         choices: (F,) the rotations that match their pictures, (C, 3, 3) each.
         losses: (F,) how much less than the best one each of them does, (C,).
+        axis: (3,) the axis of the object, in its own frame.
     """
 
     def cost(gaps: np.ndarray, k: int) -> np.ndarray:
@@ -482,29 +507,42 @@ def _spin(
         away = np.minimum((np.degrees(gaps) / SPIN_ERROR) ** 2, OUTLIER)
         return (away + np.minimum(losses[k], OUTLIER) / 2).min(axis=-1)
 
-    # Every pair of choices of successive frames may be the spin: how well does it
-    # explain the others, if it is steady?
-    rates, starts = [], []
+    def slow(speeds: np.ndarray) -> np.ndarray:
+        """Losses of speeds: slower ones are preferred."""
+        return len(times) * 0.5 * (np.degrees(speeds) / FAST) ** 2
+
+    # Every pair of choices of successive frames, with every spin, may be the motion: how
+    # well does it explain the others, if it is steady?
+    starts, rates, own = [], [], []
     for k in range(len(times) - 1):
-        a, b = choices[k], choices[k + 1]
-        between = np.einsum("bij,akj->abik", b, a).reshape(-1, 3, 3)
-        rate = Rotation.from_matrix(between).as_rotvec() / (times[k + 1] - times[k])
-        begin = Rotation.from_matrix(np.repeat(a, len(b), axis=0))
-        rates.append(rate)
-        back = Rotation.from_rotvec(rate * (times[0] - times[k]))
-        starts.append((back * begin).as_matrix())
-    rate, start = np.concatenate(rates), np.concatenate(starts)
-    total = len(times) * 0.5 * (np.degrees(np.linalg.norm(rate, axis=1)) / FAST) ** 2
+        a, b, gap = choices[k], choices[k + 1], times[k + 1] - times[k]
+        for spin in SPINS:
+            back = Rotation.from_rotvec(-spin * gap * axis).as_matrix()
+            between = np.einsum("bij,jl,akl->abik", b, back, a).reshape(-1, 3, 3)
+            rate = Rotation.from_matrix(between).as_rotvec() / gap
+            first = Rotation.from_rotvec(rate * (times[0] - times[k])).as_matrix()
+            first = first @ np.repeat(a, len(b), axis=0)
+            first = first @ Rotation.from_rotvec(
+                spin * (times[0] - times[k]) * axis
+            ).as_matrix()  # fmt: skip
+            starts.append(first)
+            rates.append(rate)
+            own.append(np.full(len(rate), spin))
+    start, rate, spins = (np.concatenate(x) for x in (starts, rates, own))
+    total = slow(np.linalg.norm(rate, axis=1)) + slow(spins)
     for k, t in enumerate(times):
         turned = Rotation.from_rotvec(rate * (t - times[0])).as_matrix() @ start
+        turned = turned @ Rotation.from_rotvec(
+            np.outer(spins * (t - times[0]), axis)
+        ).as_matrix()  # fmt: skip
         traces = np.einsum("hij,cij->hc", turned, choices[k])
         total += cost(np.arccos(np.clip((traces - 1) / 2, -1, 1)), k)
 
     def rotations(params: np.ndarray, at: np.ndarray) -> Rotation:
-        # Frame after frame, from the first one: on, and back.
+        # The turn of the axis, frame after frame, from the first one: on, and back.
         frames = np.arange(min(at.min(), times[0]), max(at.max(), times[-1]))
         shift = (frames + 0.5 - times.mean()) / (times[-1] - times[0])
-        moves = Rotation.from_rotvec(params[3:6] + params[6:] * shift[:, None])
+        moves = Rotation.from_rotvec(params[3:6] + params[6:9] * shift[:, None])
         path = {times[0]: Rotation.from_rotvec(params[:3])}
         for k, t in enumerate(frames):
             if t >= times[0]:
@@ -512,7 +550,8 @@ def _spin(
         for k, t in reversed(list(enumerate(frames))):
             if t < times[0]:
                 path[t] = moves[k].inv() * path[t + 1]
-        return Rotation.concatenate([path[t] for t in at])
+        about = Rotation.from_rotvec(np.outer(params[9] * (at - times[0]), axis))
+        return Rotation.concatenate([path[t] for t in at]) * about
 
     def gaps(params: np.ndarray) -> list[np.ndarray]:
         """(F,) rotation vectors to the choices of each frame, (C, 3)."""
@@ -527,29 +566,39 @@ def _spin(
         for k, gap in enumerate(gaps(params)):
             angles = np.linalg.norm(gap, axis=1)
             out.append(gap[(np.degrees(angles) / SPIN_ERROR + losses[k] / 4).argmin()])
-        return np.append(np.array(out), 0.2 * params[6:])
+        return np.concatenate([*out, 0.2 * params[6:9], 0.02 * params[9:]])
 
-    best = (np.inf, np.zeros(9))
-    for i in np.argsort(total)[:: max(len(total) // 200, 1)][:12]:
+    # The best ones, not too much alike.
+    order = np.argsort(total)[:400]
+    chosen: list[int] = []
+    for i in order:
+        near = [
+            np.linalg.norm(rate[i] - rate[j]) + abs(spins[i] - spins[j]) < 0.3
+            for j in chosen
+        ]
+        if sum(near) < 2:
+            chosen.append(int(i))
+        if len(chosen) == STARTS:
+            break
+    best = (np.inf, np.zeros(10))
+    for i in chosen:
         begin = Rotation.from_matrix(start[i]).as_rotvec()
         params = least_squares(
             misfit,
-            np.concatenate([begin, rate[i], np.zeros(3)]),
+            np.concatenate([begin, rate[i], np.zeros(3), spins[i : i + 1]]),
             loss="soft_l1",
             f_scale=np.radians(SPIN_ERROR),
             max_nfev=25,
         ).x
         angles = [np.linalg.norm(gap, axis=1) for gap in gaps(params)]
         value = sum(cost(a, k) for k, a in enumerate(angles))
-        value += (
-            len(times) * 0.5 * (np.degrees(np.linalg.norm(params[3:6])) / FAST) ** 2
-        )
+        value += slow(np.linalg.norm(params[3:6])) + slow(params[9])
         if value < best[0]:
             best = (value, params)
     closest = [np.linalg.norm(gap, axis=1).min() for gap in gaps(best[1])]
     if np.degrees(np.median(closest)) > UNSTEADY:
         return None
-    return lambda at: rotations(best[1], at).as_matrix()
+    return lambda at: rotations(best[1], np.asarray(at)).as_matrix()
 
 
 def _between(a: np.ndarray, b: np.ndarray, share: float) -> np.ndarray:

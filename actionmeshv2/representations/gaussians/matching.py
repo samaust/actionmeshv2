@@ -17,7 +17,7 @@ import torch
 from actionmeshv2.representations.gaussians.gaussians import Gaussians, rasterize
 from actionmeshv2.video import on_white
 from PIL import Image
-from scipy.ndimage import gaussian_filter, minimum_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter, minimum_filter
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
@@ -35,6 +35,9 @@ REFINED, MEDIUM = 24, (64, 1.5)
 FINISHED, FINE = 4, (128, 1.5)
 OBJECT_MARGIN = 1.6  # side of the window around an object, in sizes of it
 RIVAL_ANGLE, RIVAL_COST = 25.0, 1.15  # degrees, and times the best cost, of a rival
+UNSURE = (
+    0.15  # of the size of an object: gap between its mask and that of what hides it
+)
 MAX_GAIN = 1.6  # of a color, between an asset and the video
 MAX_LIGHT, EVEN_LIGHT = 2.0, 0.01  # change of light over an object, and how unusual
 SIZE_ERROR = 0.12  # of a size given: where a contact is looked for
@@ -216,6 +219,15 @@ def _solid(gaussians: Gaussians) -> np.ndarray:
     return gaussians.positions[keep].double().cpu().numpy()
 
 
+def _gap(mask: np.ndarray, hidden: np.ndarray, width: float) -> np.ndarray:
+    """(H, W) booleans, the pixels in neither of two masks but close to both: masks
+    leave out some of the fingers around what a hand holds."""
+    if not hidden.any():
+        return np.zeros_like(mask)
+    near = distance_transform_edt(~mask) < width
+    return near & (distance_transform_edt(~hidden) < width) & ~mask
+
+
 def _overlap(shown: np.ndarray, target: np.ndarray, visible: np.ndarray) -> float:
     """Intersection over union of two masks, where ``visible``."""
     both = np.stack([shown, target])[:, visible]
@@ -373,7 +385,9 @@ class Matcher:
         mask = np.asarray(frame.getchannel("A"))
         self.box = _window(mask, OBJECT_MARGIN)
         self.seen_size = self.box[2] / OBJECT_MARGIN
-        seen = np.ones(mask.shape, bool) if hidden is None else ~hidden
+        seen = np.ones(mask.shape, bool)
+        if hidden is not None:
+            seen = ~hidden & ~_gap(mask > 127, hidden, UNSURE * self.seen_size)
         self._pictures = {
             size: (
                 np.asarray(_crop(frame, self.box, size), float) / 255,
