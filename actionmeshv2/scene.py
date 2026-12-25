@@ -2,11 +2,12 @@
 throws, or that move beside it.
 
 ActionMeshV2 moves one asset. Here it moves the main one alone, the others masked out of
-its frames, and this motion is corrected with the video (``following``). Each object is
-then put into the scene by its picture in the first frame (``matching``), and followed
-through the video (``tracking``). Everything is in the frame of the main asset: Y-up, seen
-from the front (+Z) in the frame of the video that shows its pose. The camera may move, if
-another tool tells how (``cameras``).
+its frames. If a model of the body tells where its arms are, they go there (``bodies``),
+then this motion is corrected with the video (``following``). Each object is then put into
+the scene by its picture in the first frame (``matching``), and followed through the video
+(``tracking``). Everything is in the frame of the main asset: Y-up, seen from the front (+Z)
+in the frame of the video that shows its pose. The camera may move, if another tool tells
+how (``cameras``).
 """
 
 import json
@@ -18,6 +19,7 @@ import numpy as np
 import torch
 from actionmeshv2.nodes import select_nodes
 from actionmeshv2.pipeline import ActionMeshV2
+from actionmeshv2.representations.gaussians.bodies import BodyMotion, follow_arms
 from actionmeshv2.representations.gaussians.cameras import (
     CameraMotion,
     Cameras,
@@ -162,6 +164,7 @@ def animate_scene(
     asset_frame: int = 0,
     follow: bool = True,
     motion: CameraMotion | None = None,
+    body: BodyMotion | None = None,
 ) -> Scene:
     """Animate an asset, and rigid objects beside it, to follow a video of all of them.
 
@@ -177,6 +180,8 @@ def animate_scene(
             with the distance from this frame.
         follow: Correct the motion of the main asset with the pictures.
         motion: That of the camera, over the same frames. None: it does not move.
+        body: What a model of the human body sees of the main asset, a person, over the
+            same frames: its arms follow it, also where the objects hide them.
     """
     for item in objects:
         if not item.masks[0].any():
@@ -195,6 +200,17 @@ def animate_scene(
     if motion is not None:
         cameras = moving(motion, camera, asset_frame, posed, masks[asset_frame])
         _undo(animation, cameras.as_if_still(asset_frame))
+    if body is not None:
+        animation.frames, animation.node_positions, animation.node_rotations = (
+            follow_arms(
+                animation.frames,
+                animation.node_positions,
+                animation.node_rotations,
+                body,
+                cameras,
+                asset_frame,
+            )
+        )
     if follow:
         others = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
         animation.frames, animation.node_positions, animation.node_rotations = (

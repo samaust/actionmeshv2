@@ -24,6 +24,7 @@ import os
 
 import numpy as np
 from actionmeshv2.pipeline import ActionMeshV2, ActionMeshV2Config
+from actionmeshv2.representations.gaussians.bodies import load_body
 from actionmeshv2.representations.gaussians.cameras import load_vipe
 from actionmeshv2.representations.gaussians.representation import (
     check_gaussians_file,
@@ -76,6 +77,11 @@ def _parser() -> argparse.ArgumentParser:
         "--camera",
         help="Output folder of ViPE (`vipe infer`) for the same video, if the camera "
         "moves (default: it does not)",
+    )
+    video.add_argument(
+        "--body",
+        help="NPZ file of a model of the human body for the same video, for the arms of a "
+        "person that an object hides (see README)",
     )
     video.add_argument("--start_frame", type=int, default=0, help="First frame")
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
@@ -169,6 +175,10 @@ def main() -> None:
         used = args.start_frame + args.stride * np.arange(len(frames))
         video = os.path.splitext(os.path.basename(os.path.normpath(args.input)))[0]
         motion = load_vipe(args.camera, used, video)
+    body = None
+    if args.body is not None:
+        used = args.start_frame + args.stride * np.arange(len(frames))
+        body = load_body(args.body, used)
     fov = args.fov or (60.0 if motion is None else motion.fov)
     names = [os.path.splitext(os.path.basename(args.asset))[0]]
     names += [item.name for item in objects]
@@ -201,6 +211,7 @@ def main() -> None:
         asset_frame,
         not args.no_follow,
         motion,
+        body,
     )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")

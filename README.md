@@ -141,6 +141,14 @@ orientation, place and size.
 - **`--camera FOLDER`**, if the camera moves: the results of [ViPE](https://github.com/nv-tlabs/vipe)
   for the same video (`vipe infer video.mp4 -o FOLDER`). They also give the angle of `--fov`, and the
   size of the scene, from the depths on the character (`pip install OpenImageIO` to read them).
+- **`--body FILE`** (experimental), for a person whose hands hold the object. ActionMeshV2 sees the
+  character without the object: what is behind it, a forearm and a hand, is made up. A model of the human
+  body sees the whole picture, fingers around the ball included. The arms of the splat are tied to the
+  skin of this body in `--asset_frame`, and go with it. The file is an NPZ, for all frames of the video:
+  `vertices` (T, V, 3) in the frame of the camera (x right, y down, z away), `faces` (F, 3), `arms` (V,)
+  the share of each vertex that is an arm (from the skinning weights), `focals` (T,) and `center` (2,) in
+  pixels. Any model with a fixed mesh does, e.g.
+  [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body).
 - The object must be seen in the first frame.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
@@ -203,6 +211,11 @@ true motion with a drift of 10 cm in depth, and ViPE by the true camera with err
 |---|---|---|---|
 | With `--camera` | 5 / 4 cm | 4 / 7 degrees | 6 cm |
 | Without | 14 / 19 cm | 10 / 14 degrees | 19 cm |
+
+With `--body`: if ActionMeshV2 folds the forearm by 75 degrees whenever it holds the ball, the hand is 28
+cm off during the holds, still 13 cm after the correction with the video, which does not see it. With a
+stand-in for the model of the body (the true one, its arms turned by 5 to 10 degrees, of another size and
+distance), 5 cm. This has not been tried on a real video yet.
 
 The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. The rotations of
 this table are from the colors of the ball, and in one of the 8 flights the spin was 35 degrees off. With
