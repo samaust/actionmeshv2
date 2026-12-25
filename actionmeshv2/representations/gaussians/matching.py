@@ -36,6 +36,7 @@ FINISHED, FINE = 4, (128, 1.5)
 OBJECT_MARGIN = 1.6  # side of the window around an object, in sizes of it
 RIVAL_ANGLE, RIVAL_COST = 25.0, 1.15  # degrees, and times the best cost, of a rival
 MAX_GAIN = 1.6  # of a color, between an asset and the video
+MAX_LIGHT, EVEN_LIGHT = 2.0, 0.01  # change of light over an object, and how unusual
 SIZE_ERROR = 0.12  # of a size given: where a contact is looked for
 NO_CONTACT = 0.25  # gap, in sizes of the object, from which it touches nothing
 
@@ -126,6 +127,53 @@ def _rasterized(
     ]
     colors, alphas = zip(*parts)
     return torch.cat(colors), torch.cat(alphas)
+
+
+def _relit(
+    colors: torch.Tensor, target: torch.Tensor, weights: torch.Tensor
+) -> torch.Tensor:
+    """(V, S, S, 3) renders of an object in the light of a picture: its colors hold the
+    light under which it was captured, and turn with it. The light is taken as smooth
+    (a gain per color, then one for all that changes slowly over the object), so that
+    what is drawn on the object still counts.
+
+    Args:
+        target: (S, S, 3) the picture.
+        weights: (V, S, S, 1) of the pixels, to find the light.
+    """
+    gains = (weights * colors * target).sum(dim=(1, 2), keepdim=True)
+    gains = gains / (weights * colors**2).sum(dim=(1, 2), keepdim=True).clamp(min=1e-9)
+    colors = gains.clamp(1 / MAX_GAIN, MAX_GAIN) * colors
+
+    size = colors.shape[1]
+    line = (torch.arange(size).to(colors) + 0.5) / size * 2 - 1
+    y, x = torch.meshgrid(OBJECT_MARGIN * line, OBJECT_MARGIN * line, indexing="ij")
+    basis = torch.stack([torch.ones_like(x), x, y, x * x, x * y, y * y], dim=2)
+    bright = (weights * colors**2).sum(dim=3)
+    products = torch.einsum("vij,ija,ijb->vab", bright, basis, basis)
+    both = torch.einsum("vijc,ijc,ija->va", weights * colors, target, basis)
+    # Rather no change: a gain of 1 everywhere.
+    even = torch.eye(6).to(colors)[0]
+    total = products[:, 0, 0, None, None].clamp(min=1e-6)
+    products = products + EVEN_LIGHT * total * torch.eye(6).to(colors)
+    both = both + EVEN_LIGHT * total[..., 0] * even
+    light = torch.linalg.solve(products, both) @ basis.flatten(0, 1).T
+    light = light.view(-1, size, size, 1).clamp(1 / MAX_LIGHT, MAX_LIGHT)
+    return light * colors
+
+
+def _blurred(images: torch.Tensor, sigma: float) -> torch.Tensor:
+    """(V, S, S, C) images through a Gaussian filter."""
+    radius = int(4 * sigma + 0.5)
+    offsets = torch.arange(-radius, radius + 1).to(images)
+    kernel = torch.exp(-0.5 * (offsets / sigma) ** 2)
+    kernel = kernel / kernel.sum()
+    views, size, _, channels = images.shape
+    out = images.permute(0, 3, 1, 2).reshape(-1, 1, size, size)
+    pad = torch.nn.functional.pad(out, [radius] * 4, mode="replicate")
+    out = torch.nn.functional.conv2d(pad, kernel[None, None, None])
+    out = torch.nn.functional.conv2d(out, kernel[None, None, :, None])
+    return out.view(views, channels, size, size).permute(0, 2, 3, 1)
 
 
 def _window(alpha: np.ndarray, margin: float = MARGIN) -> tuple[float, float, float]:
@@ -382,22 +430,15 @@ class Matcher:
     def compare(self, views: np.ndarray, level: tuple[int, float]) -> np.ndarray:
         """(V, P) differences between renders at (V, 4, 4) views and the picture."""
         size, blur = level
-        crop, seen = self._pictures[size]
-        alpha = crop[..., 3:]
-        target = crop[..., :3] * alpha
         intrinsics = self.camera.cropped(self.box, size)
         colors, alphas = _rasterized(self.gaussians, views, intrinsics, size)
-        out = []
-        for color, shown in zip(colors.cpu().numpy(), alphas.cpu().numpy()):
-            # The light is not quite the same: one gain per color.
-            weight = seen[..., None] * shown * alpha
-            gain = (weight * color * target).sum(axis=(0, 1))
-            gain = gain / np.maximum((weight * color**2).sum(axis=(0, 1)), 1e-9)
-            gain = np.clip(gain, 1 / MAX_GAIN, MAX_GAIN)
-            change = np.dstack([gain * color - target, 1.5 * (shown - alpha)])
-            change = change * seen[..., None]
-            out.append(gaussian_filter(change, (blur, blur, 0)).ravel() / size)
-        return np.array(out)
+        crop, seen = (torch.from_numpy(x).to(colors) for x in self._pictures[size])
+        seen, alpha = seen[..., None], crop[..., 3:]
+        target = crop[..., :3] * alpha
+        colors = _relit(colors, target, seen * alphas * alpha)
+        change = torch.cat([colors - target, 1.5 * (alphas - alpha)], dim=3) * seen
+        change = _blurred(change, blur) / size
+        return change.flatten(1).double().cpu().numpy()
 
     def refine(
         self,
