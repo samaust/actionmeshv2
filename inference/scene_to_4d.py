@@ -48,8 +48,8 @@ def _parser() -> argparse.ArgumentParser:
         "--asset_frame",
         type=int,
         help="Frame of the video that shows the pose of the character, counted as "
-        "--start_frame. One where the hands are empty is best: what an object hides is "
-        "missing from the asset (default: the first frame used)",
+        "--start_frame, e.g. one where the hands are empty: what an object hides is "
+        "missing from the asset (experimental; default: the first frame used)",
     )
     files.add_argument("--masks", required=True, help="Its masks: folder, or video")
     files.add_argument(

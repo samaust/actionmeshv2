@@ -164,9 +164,9 @@ def animate_scene(
         masks: (T,) (H, W) booleans, where the video shows it.
         objects: The others.
         fov: Degrees that the pictures span horizontally.
-        asset_frame: Better one where nothing hides the main asset: what an object hides
-            of the hand that holds it is missing from an asset made from this frame, and
-            the hand tells how far the object is.
+        asset_frame: One where nothing hides the main asset has all of the hand that
+            holds an object, which tells how far the object is. But the motion drifts
+            with the distance from this frame.
     """
     for item in objects:
         if not item.masks[0].any():

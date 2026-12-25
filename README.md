@@ -123,13 +123,11 @@ orientation, place and size.
   5 cm off on average over 12 rendered holds): it must be held, or lie on something of the
   character. If not, add its longest dimension after its masks, in units of the
   character's splat; the depth is then less precise.
-- **`--asset_frame N`.** Make the splat of the character from a frame where its hands are empty (e.g.
-  after the throw), if there is one, and give its number. A splat made from the first frame lacks the
-  fingers that the object hides, and they tell how far it is: without them, a ball started 19 cm off in
-  a rendered hold, 2 cm with the splat of a later frame. What comes before frame N is generated
-  backwards, as ActionMeshV2 starts from a known first frame. This was tested on a rendered throw with
-  its true motion in place of the one ActionMeshV2 would generate: how well it follows a video played
-  backwards is not measured yet.
+- **`--asset_frame N`** (experimental). The splat of the character can show another frame than the
+  first, e.g. one after the throw. A splat made from the first frame lacks the fingers that the object
+  hides, and they tell how far it is: without them, a ball started 19 cm off in a rendered hold, 2 cm
+  with a later frame. What comes before frame N is generated backwards, as ActionMeshV2 starts from a
+  known first frame. On a real throw (below) the character is better, not the ball: compare both.
 - **Then.** ActionMeshV2 moves the character. The object goes with what holds it, up to the frame
   where a parabola and a free spin (with its wobble) explain the video better. A second catch is
   not looked for.
@@ -167,6 +165,19 @@ it is held: the ball starts 16 cm too far, as the fingers it hides are missing f
 thrower. The next frames do not correct this: the depth of the animated hands drifts by as much. The
 release is found 2 frames early, the spin starts at the right one. While a hand hides most of the ball,
 it turns with the hand.
+
+With a splat of the thrower from a later frame, hands empty (`--asset_frame`; the ball leaves his hand
+at frame 27), the ball while held / in flight, and the overlap of the outlines of the thrower with those
+in the other cameras:
+
+| Splat from frame | First frame | Held / in flight | Thrower, mean (worst) |
+|---|---|---|---|
+| 0 | 16 cm | 7 / 2 cm | 70% (54%) |
+| 30 | 4 cm | 21 / 16 cm | 81% (68%) |
+| 38 | 39 cm | 15 / 8 cm | 78% (63%) |
+
+The motion of the thrower drifts away from that of the video, forwards and backwards, the more so the
+further from the frame of his splat; the ball goes with his hand.
 
 Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
 
