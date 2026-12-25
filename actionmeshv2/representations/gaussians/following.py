@@ -18,12 +18,13 @@ import logging
 
 import numpy as np
 import torch
+from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.gaussians import (
     _quaternion_multiply,
     Gaussians,
     rasterize,
 )
-from actionmeshv2.representations.gaussians.matching import _window, Camera
+from actionmeshv2.representations.gaussians.matching import _window
 from PIL import Image
 from scipy.ndimage import binary_dilation
 
@@ -46,7 +47,7 @@ def follow_video(
     rotations: np.ndarray,
     pictures: list[Image.Image],
     hidden: list[np.ndarray],
-    camera: Camera,
+    cameras: Cameras,
     asset_frame: int = 0,
     device: torch.device | str = "cuda",
 ) -> tuple[list[Gaussians], np.ndarray, np.ndarray]:
@@ -57,10 +58,10 @@ def follow_video(
         positions, rotations: (T, K, 3) and (T, K, 3, 3) the nodes that moved them.
         pictures: (T,) RGBA, the mask of the character as their alpha.
         hidden: (T,) (H, W) booleans, where something may hide it.
-        camera: That of the pictures.
+        cameras: That of each picture.
         asset_frame: The frame to leave as it is.
     """
-    follower = _Follower(frames, positions, camera, device)
+    follower = _Follower(frames, positions, cameras, device)
     count, num_nodes = positions.shape[:2]
     moves = torch.zeros(count, num_nodes, 3, device=device)
     turns = torch.zeros(count, num_nodes, 3, device=device)
@@ -100,17 +101,17 @@ class _Follower:
     """The Gaussians and the nodes that they follow.
 
     Args:
-        frames, positions, camera, device: See ``follow_video``.
+        frames, positions, cameras, device: See ``follow_video``.
     """
 
     def __init__(
         self,
         frames: list[Gaussians],
         positions: np.ndarray,
-        camera: Camera,
+        cameras: Cameras,
         device: torch.device | str,
     ):
-        self.frames, self.camera, self.device = frames, camera, device
+        self.frames, self.cameras, self.device = frames, cameras, device
         self.nodes = torch.from_numpy(np.asarray(positions)).float().to(device)
         self.height = float((self.nodes[0].amax(0) - self.nodes[0].amin(0)).max())
         # The nodes that stay the closest to each other.
@@ -169,8 +170,9 @@ class _Follower:
         mask, area = target[..., 3:], target[..., 3].sum()
         if (mask * seen).sum() < MIN_SEEN * SIZE**2:
             return start, start_turn
-        view = torch.from_numpy(self.camera.viewmat[None]).float().to(self.device)
-        pixels = self.camera.cropped(box, SIZE)[None]
+        camera = self.cameras[t]
+        view = torch.from_numpy(camera.viewmat[None]).float().to(self.device)
+        pixels = camera.cropped(box, SIZE)[None]
         pixels = torch.from_numpy(pixels).float().to(self.device)
         frame = self.frames[t].to(self.device)
         nodes = self.nodes[t]

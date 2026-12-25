@@ -12,10 +12,10 @@
 
 The character is posed as the first frame, or as --asset_frame, Y-up; an object can have any orientation,
 place and size. Masks are images, one per frame (white: seen), or a video, e.g. from
-SAM 2. The camera must not move.
+SAM 2. If the camera moves, give its motion, found by ViPE, with --camera.
 
 Writes output/scene/frame_###.ply (everything), a folder per asset with its nodes.npz,
-and output/scene.json (camera, and place of the objects at every frame).
+and output/scene.json (camera, and place of the objects, at every frame).
 """
 
 import argparse
@@ -24,6 +24,7 @@ import os
 
 import numpy as np
 from actionmeshv2.pipeline import ActionMeshV2, ActionMeshV2Config
+from actionmeshv2.representations.gaussians.cameras import load_vipe
 from actionmeshv2.representations.gaussians.representation import (
     check_gaussians_file,
     GaussiansConfig,
@@ -68,9 +69,13 @@ def _parser() -> argparse.ArgumentParser:
     video.add_argument(
         "--fov",
         type=float,
-        default=60.0,
         help="Degrees the video spans horizontally: about 65 for a phone held "
-        "sideways, 40 upright (default: %(default)s)",
+        "sideways, 40 upright (default: 60, or what --camera tells)",
+    )
+    video.add_argument(
+        "--camera",
+        help="Output folder of ViPE (`vipe infer`) for the same video, if the camera "
+        "moves (default: it does not)",
     )
     video.add_argument("--start_frame", type=int, default=0, help="First frame")
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
@@ -159,6 +164,12 @@ def main() -> None:
         seen = _load_masks(folder, args, size)
         length = float(rest[0]) if rest else None
         objects.append(SceneObject(name, load_object(path), seen, length))
+    motion = None
+    if args.camera is not None:
+        used = args.start_frame + args.stride * np.arange(len(frames))
+        video = os.path.splitext(os.path.basename(os.path.normpath(args.input)))[0]
+        motion = load_vipe(args.camera, used, video)
+    fov = args.fov or (60.0 if motion is None else motion.fov)
     names = [os.path.splitext(os.path.basename(args.asset))[0]]
     names += [item.name for item in objects]
     if len({*names, "scene"}) <= len(names):
@@ -186,9 +197,10 @@ def main() -> None:
         args.asset,
         masks,
         objects,
-        args.fov,
+        fov,
         asset_frame,
         not args.no_follow,
+        motion,
     )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")

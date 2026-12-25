@@ -135,7 +135,10 @@ orientation, place and size.
   not looked for.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
-- The camera must not move, and the object must be seen in the first frame.
+- **`--camera FOLDER`**, if the camera moves: the results of [ViPE](https://github.com/nv-tlabs/vipe)
+  for the same video (`vipe infer video.mp4 -o FOLDER`). They also give the angle of `--fov`, and the
+  size of the scene, from the depths on the character (`pip install OpenImageIO` to read them).
+- The object must be seen in the first frame.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
 - **Spin.** The outline of a ball does not show its spin, and the highlight of a shiny one stays on

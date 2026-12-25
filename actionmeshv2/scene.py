@@ -2,10 +2,11 @@
 throws, or that move beside it.
 
 ActionMeshV2 moves one asset. Here it moves the main one alone, the others masked out of
-its frames, and this motion is corrected with the video (``following``). Each object is then put into the scene by its picture in the first frame
-(``matching``), and followed through the video (``tracking``). Everything is in the frame
-of the main asset: Y-up, seen from the front (+Z) in the frame of the video that shows its
-pose.
+its frames, and this motion is corrected with the video (``following``). Each object is
+then put into the scene by its picture in the first frame (``matching``), and followed
+through the video (``tracking``). Everything is in the frame of the main asset: Y-up, seen
+from the front (+Z) in the frame of the video that shows its pose. The camera may move, if
+another tool tells how (``cameras``).
 """
 
 import json
@@ -17,17 +18,18 @@ import numpy as np
 import torch
 from actionmeshv2.nodes import select_nodes
 from actionmeshv2.pipeline import ActionMeshV2
+from actionmeshv2.representations.gaussians.cameras import (
+    CameraMotion,
+    Cameras,
+    moving,
+)
 from actionmeshv2.representations.gaussians.following import follow_video
 from actionmeshv2.representations.gaussians.gaussians import (
     Gaussians,
     load_ply,
     save_ply,
 )
-from actionmeshv2.representations.gaussians.matching import (
-    Camera,
-    match_camera,
-    match_object,
-)
+from actionmeshv2.representations.gaussians.matching import match_camera, match_object
 from actionmeshv2.representations.gaussians.representation import GaussiansAnimation
 from actionmeshv2.representations.gaussians.tracking import Track, track_object
 from actionmeshv2.video import on_white, preprocess_frames
@@ -65,7 +67,7 @@ class Scene:
         main: Its animation.
         objects: The rigid objects.
         tracks: The motion of each.
-        camera: The camera of the video.
+        cameras: The camera of the video, at every frame.
         size: Width and height of its pictures.
         asset_frame: The frame that shows the main asset in its own pose.
     """
@@ -74,7 +76,7 @@ class Scene:
     main: GaussiansAnimation
     objects: list[SceneObject]
     tracks: list[Track]
-    camera: Camera
+    cameras: Cameras
     size: tuple[int, int]
     asset_frame: int = 0
 
@@ -88,8 +90,9 @@ class Scene:
     def save(self, output_dir: str) -> None:
         """Write ``scene/frame_###.ply`` (everything), a folder for the main asset (see
         ``GaussiansAnimation.save``) and one for each object (``asset.ply`` and
-        ``nodes.npz``, as those of an animation), and ``scene.json``: the camera, and
-        the place of each object at every frame."""
+        ``nodes.npz``, as those of an animation), and ``scene.json``: the camera (that
+        of the frame of the asset, and that of every frame), and the place of each object
+        at every frame."""
         os.makedirs(os.path.join(output_dir, "scene"), exist_ok=True)
         for t in range(len(self.main.frames)):
             path = os.path.join(output_dir, "scene", f"frame_{t:03d}.ply")
@@ -98,8 +101,9 @@ class Scene:
         report = {
             "width": self.size[0],
             "height": self.size[1],
-            "world_to_camera": self.camera.viewmat.tolist(),
-            "intrinsics": self.camera.intrinsics.tolist(),
+            "world_to_camera": self.cameras.viewmats[self.asset_frame].tolist(),
+            "world_to_cameras": self.cameras.viewmats.tolist(),
+            "intrinsics": self.cameras.intrinsics.tolist(),
             "main": self.name,
             "asset_frame": self.asset_frame,
             "objects": {},
@@ -155,9 +159,9 @@ def animate_scene(
     fov: float,
     asset_frame: int = 0,
     follow: bool = True,
+    motion: CameraMotion | None = None,
 ) -> Scene:
-    """Animate an asset, and rigid objects beside it, to follow a video of all of them,
-    by a camera that does not move.
+    """Animate an asset, and rigid objects beside it, to follow a video of all of them.
 
     Args:
         amv2: The pipeline, for 3D Gaussians that are skinned (``GaussiansConfig.skin``).
@@ -170,6 +174,7 @@ def animate_scene(
             holds an object, which tells how far the object is. But the motion drifts
             with the distance from this frame.
         follow: Correct the motion of the main asset with the pictures.
+        motion: That of the camera, over the same frames. None: it does not move.
     """
     for item in objects:
         if not item.masks[0].any():
@@ -184,6 +189,10 @@ def animate_scene(
     posed = animation.frames[asset_frame].to(device)
     camera, overlap = match_camera(posed, alone[asset_frame], around, fov)
     _check("the main asset", overlap, asset_frame)
+    cameras = Cameras.still(camera, len(frames))
+    if motion is not None:
+        cameras = moving(motion, camera, asset_frame, posed, masks[asset_frame])
+        _undo(animation, cameras.as_if_still(asset_frame))
     if follow:
         others = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
         animation.frames, animation.node_positions, animation.node_rotations = (
@@ -193,7 +202,7 @@ def animate_scene(
                 animation.node_rotations,
                 alone,
                 others,
-                camera,
+                cameras,
                 asset_frame,
                 device,
             )
@@ -207,7 +216,7 @@ def animate_scene(
         rest = [other.masks for other in objects if other is not item]
         hidden = [_any([masks[t], *(m[t] for m in rest)]) for t in range(len(frames))]
         placed = match_object(
-            gaussians, pictures[0], camera, main, hidden[0], item.size
+            gaussians, pictures[0], cameras[0], main, hidden[0], item.size
         )
         _check(item.name, placed.overlap, 0)
         if placed.rivals:
@@ -217,12 +226,31 @@ def animate_scene(
             )
         tracks.append(
             track_object(
-                gaussians, placed.matrix, pictures, camera, animation.frames, hidden
+                gaussians, placed.matrix, pictures, cameras, animation.frames, hidden
             )
         )
     name = os.path.splitext(os.path.basename(asset))[0]
     size = frames[0].size
-    return Scene(name, animation, objects, tracks, camera, size, asset_frame)
+    return Scene(name, animation, objects, tracks, cameras, size, asset_frame)
+
+
+def _undo(animation: GaussiansAnimation, matrices: np.ndarray) -> None:
+    """Take the motion of the camera out of an animation: ActionMeshV2 does not know of
+    it, and gives it to the asset.
+
+    Args:
+        matrices: (T, 4, 4) motions, to apply to the frames (``Cameras.as_if_still``).
+    """
+    turns, moves = matrices[:, :3, :3], matrices[:, None, :3, 3]
+    animation.frames = [
+        frame.transformed(torch.from_numpy(matrix))
+        for frame, matrix in zip(animation.frames, matrices, strict=True)
+    ]
+    positions, rotations = animation.node_positions, animation.node_rotations
+    animation.node_positions = (
+        np.einsum("tij,tkj->tki", turns, positions) + moves
+    ).astype(positions.dtype)
+    animation.node_rotations = (turns[:, None] @ rotations).astype(rotations.dtype)
 
 
 def load_object(path: str) -> Gaussians:

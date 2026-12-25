@@ -18,12 +18,9 @@ from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
+from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
-from actionmeshv2.representations.gaussians.matching import (
-    Camera,
-    Matcher,
-    MEDIUM,
-)
+from actionmeshv2.representations.gaussians.matching import Matcher, MEDIUM
 from PIL import Image
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
@@ -100,7 +97,7 @@ def track_object(
     gaussians: Gaussians,
     matrix: np.ndarray,
     frames: list[Image.Image],
-    camera: Camera,
+    cameras: Cameras,
     others: list[Gaussians],
     hidden: list[np.ndarray],
 ) -> Track:
@@ -111,7 +108,7 @@ def track_object(
         matrix: (4, 4) similarity to the scene, at the first frame (``match_object``).
         frames: (T,) RGBA pictures, their alphas the masks of the object, empty where it
             is not seen.
-        camera: The camera, which does not move.
+        cameras: The camera of every frame.
         others: (T,) the Gaussians it is held by, at every frame (the same ones, in the
             same order), in the scene.
         hidden: (T,) (H, W) booleans, where they may hide the object.
@@ -126,16 +123,18 @@ def track_object(
     length = 2 * float(np.quantile(np.linalg.norm(points - start, axis=1), 0.998))
 
     holds = _holds(points, start, length, others)
-    sights = _look(gaussians, scale, first, start, frames, camera, hidden, length)
-    released, hold, path, gravity = _release(sights, holds, camera, length)
+    sights = _look(gaussians, scale, first, start, frames, cameras, hidden, length)
+    released, hold, path, gravity = _release(sights, holds, cameras, length)
     if released > 0:
-        holds[hold] = _undrifted(sights, holds[hold], camera, released)
-        released, _, path, gravity = _release(sights, [holds[hold]], camera, length)
+        holds[hold] = _undrifted(sights, holds[hold], cameras, released)
+        released, _, path, gravity = _release(sights, [holds[hold]], cameras, length)
     centers = path.copy()
     held = np.arange(len(frames)) <= released
-    centers[held] = _as_seen(holds[hold].centers, sights, camera, held)[held]
+    centers[held] = _as_seen(holds[hold].centers, sights, cameras, held)[held]
     axis = _own_axis(solid)
-    rotations = _rotations(sights, first, holds[hold].turns, released, camera, axis)
+    rotations = _rotations(
+        sights, first, holds[hold].turns, released, cameras.axes, axis
+    )
 
     matrices = np.tile(np.eye(4), (len(frames), 1, 1))
     matrices[:, :3, :3] = scale * rotations
@@ -224,25 +223,24 @@ def _look(
     first: np.ndarray,
     start: np.ndarray,
     frames: list[Image.Image],
-    camera: Camera,
+    cameras: Cameras,
     hidden: list[np.ndarray],
     length: float,
 ) -> list[_Sight | None]:
     """What each picture tells of the object, None where too little of it is seen."""
-    axes = camera.viewmat[:3, :3]
-    pixels, depths = camera.project(start[None])
-    depth, before = float(depths[0]), [axes @ first]
+    pixels, depths = cameras.project(start[None], np.zeros(1, int))
+    depth, before = float(depths[0]), [cameras.axes[0] @ first]
     sights: list[_Sight | None] = [
         _Sight(np.zeros(1), before[0][None], pixels, depths, 1.0)  # known
     ]
     for t in range(1, len(frames)):
         mask = np.asarray(frames[t].getchannel("A")) > 127
-        size = camera.intrinsics[0, 0] * length / depth
+        size = cameras.intrinsics[0, 0] * length / depth
         share = float(mask.sum()) / (0.45 * size**2)
         if share < MIN_SEEN:
             sights.append(None)
             continue
-        matcher = Matcher(gaussians, frames[t], camera, hidden[t])
+        matcher = Matcher(gaussians, frames[t], cameras[t], hidden[t])
         found = matcher.search(depth, scale, SEARCHED, before)[:KEPT]
         costs = np.array([cost for cost, _, _ in found])
         rotations = np.array([rotation for _, rotation, _ in found])
@@ -292,7 +290,7 @@ def _marks(
 
 
 def _release(
-    sights: list[_Sight | None], holds: list[_Hold], camera: Camera, length: float
+    sights: list[_Sight | None], holds: list[_Hold], cameras: Cameras, length: float
 ) -> tuple[int, int, np.ndarray, float]:
     """The last frame at which the object is held, by which patch, the (T, 3) places
     of its parabola (at every frame, also before), and its gravity: what is the most
@@ -310,8 +308,8 @@ def _release(
     ) -> np.ndarray:
         """(F, 3) errors at seen frames, in the ones expected. The asset may not be quite
         of the size of the object: its depth is off by the same factor everywhere."""
-        shown, far = camera.project(places)
-        size = camera.intrinsics[0, 0] * length / far
+        shown, far = cameras.project(places, seen[which])
+        size = cameras.intrinsics[0, 0] * length / far
         across = (shown - pixels[which]) / (error * size)[:, None]
         away = np.log(depths[which] / np.maximum(far, 1e-3 * depths[which]))
         away = (away - bias) / SIZE_ERROR
@@ -325,7 +323,7 @@ def _release(
     best = (np.inf, frames - 1, 0, np.zeros((frames, 3)), 0.0)
     for number, hold in enumerate(holds):
         all_seen = np.arange(len(seen))
-        far = camera.project(hold.centers[seen])[1]
+        far = cameras.project(hold.centers[seen], seen)[1]
         ratios = np.log(depths / far)
         biases = [0.0]
         for count in range(2, len(seen) + 1):
@@ -374,7 +372,7 @@ def _release(
 
 
 def _undrifted(
-    sights: list[_Sight | None], hold: _Hold, camera: Camera, released: int
+    sights: list[_Sight | None], hold: _Hold, cameras: Cameras, released: int
 ) -> _Hold:
     """What holds the object, at the depth that the size of the object in the pictures
     tells. The motion of a character is seen from one side only: the depth of a hand
@@ -383,7 +381,7 @@ def _undrifted(
     seen = [t for t in range(1, released + 1) if sights[t] is not None]
     if len(seen) < STEADY:
         return hold
-    far = camera.project(hold.centers)[1]
+    far = cameras.project(hold.centers, np.arange(len(sights)))[1]
     ratios = np.log([sights[t].depths[0] / far[t] for t in seen])
     shares = np.array([np.clip(sights[t].share, MIN_SEEN, 1) for t in seen])
     # Unknowns: the drift at every frame after the first one, and the error of the size.
@@ -404,28 +402,25 @@ def _undrifted(
 
     drift = drifts @ least_squares(misfit, np.zeros(released + 1)).x
     drift = np.pad(drift, (0, len(far) - 1 - released), mode="edge")
-    eye = -camera.viewmat[:3, :3].T @ camera.viewmat[:3, 3]
-    centers = eye + np.exp(drift)[:, None] * (hold.centers - eye)
+    eyes = cameras.eyes
+    centers = eyes + np.exp(drift)[:, None] * (hold.centers - eyes)
     return _Hold(centers, hold.turns)
 
 
 def _as_seen(
-    places: np.ndarray, sights: list[_Sight | None], camera: Camera, held: np.ndarray
+    places: np.ndarray, sights: list[_Sight | None], cameras: Cameras, held: np.ndarray
 ) -> np.ndarray:
     """(T, 3) places at the depth of the given ones, moved to where the pictures show the
     object; by as much as in the frames around where they do not."""
-    shown, depths = camera.project(places)
-    known = np.array([s is not None and s.share > 0.5 for s in sights]) & held
     times = np.arange(len(sights))
+    shown, depths = cameras.project(places, times)
+    known = np.array([s is not None and s.share > 0.5 for s in sights]) & held
     shifts = np.zeros((len(sights), 2))
     for t in np.flatnonzero(known):
         shifts[t] = sights[t].centers[0] - shown[t]
     for column in shifts.T:
         column[:] = np.interp(times, times[known], column[known])
-    rays = np.column_stack([shown + shifts, np.ones(len(shown))])
-    rays = np.linalg.solve(camera.intrinsics, rays.T).T
-    into_scene = np.linalg.inv(camera.viewmat)
-    return (depths[:, None] * rays) @ into_scene[:3, :3].T + into_scene[:3, 3]
+    return cameras.lift(shown + shifts, depths, times)
 
 
 # ----------------------------------------------------------------------
@@ -438,7 +433,7 @@ def _rotations(
     first: np.ndarray,
     turns: np.ndarray,
     released: int,
-    camera: Camera,
+    axes: np.ndarray,
     axis: np.ndarray,
 ) -> np.ndarray:
     """(T, 3, 3) rotations of the object in the scene: of those that match each picture,
@@ -448,27 +443,27 @@ def _rotations(
     Args:
         first: (3, 3) its rotation at the first frame.
         turns: (T, 3, 3) rotations from it of what holds the object.
+        axes: (T, 3, 3) those to the camera.
         axis: (3,) that of the object about which it is the most symmetric.
     """
-    axes = camera.viewmat[:3, :3]
     seen = [
         t
         for t, sight in enumerate(sights)
         if sight is not None and (t > released or sight.share > SHOWN)
     ]
-    choices = [axes.T @ sights[t].rotations for t in seen]
+    choices = [axes[t].T @ sights[t].rotations for t in seen]
     noise = np.median([sights[t].costs[0] for t in seen[1:]] or [1.0])
     losses = []
     # Held, it turns about as what holds it: more choices, and a reason to choose.
     for k, t in enumerate(seen):
         costs, shown = sights[t].costs, min(sights[t].share, 1.0)
         if 0 < t <= released:
-            more, others = sights[t].compare(axes @ turns[t] @ first)
+            more, others = sights[t].compare(axes[t] @ turns[t] @ first)
             costs = np.append(costs, more)
-            choices[k] = np.concatenate([choices[k], axes.T @ others])
+            choices[k] = np.concatenate([choices[k], axes[t].T @ others])
         losses.append(shown * (costs - costs.min()) / (0.15 * noise))
     choices, losses = _rolled(
-        [sights[t] for t in seen], choices, losses, axis, axes, 0.15 * noise
+        [sights[t] for t in seen], choices, losses, axis, axes[seen], 0.15 * noise
     )
     for k, t in enumerate(seen):
         if 0 < t <= released:
@@ -583,7 +578,7 @@ def _rolled(
     Args:
         choices, losses: (F,) rotations in the scene, (C, 3, 3) each, and (C,).
         axis: (3,) that of the object about which it is the most symmetric.
-        axes: (3, 3) rotation of the camera.
+        axes: (F, 3, 3) rotations to the camera.
         unit: Difference of costs that counts as a loss of 1.
     """
     across = np.linalg.svd(axis[None])[2][1]
@@ -591,7 +586,7 @@ def _rolled(
     ends = Rotation.from_rotvec(np.pi * across) * rolls
     rolls = np.concatenate([rolls.as_matrix(), ends.as_matrix()])
     rolled, bases, outlines, marks = [], [], [], []
-    for sight, options, loss in zip(sights, choices, losses, strict=True):
+    for sight, options, loss, view in zip(sights, choices, losses, axes, strict=True):
         if sight.marks is None:
             continue
         # The directions of the axis that match, either end first.
@@ -602,7 +597,7 @@ def _rolled(
         turned = np.einsum("cij,rjk->crik", options[kept[:3]], rolls)
         rolled.append(turned.reshape(-1, 3, 3))
         bases.append(np.repeat(loss[kept[:3]], len(rolls)))
-        outline, mark = sight.marks(axes @ rolled[-1])
+        outline, mark = sight.marks(view @ rolled[-1])
         given = np.repeat(outline[:: len(rolls)], len(rolls))
         outlines.append(np.maximum(outline - given, 0) / unit)
         marks.append(mark)
