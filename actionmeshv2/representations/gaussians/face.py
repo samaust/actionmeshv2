@@ -28,12 +28,16 @@ from actionmeshv2.models.layers import fetch_weights
 from actionmeshv2.representations.gaussians.gaussians import (
     _quaternion_multiply,
     Gaussians,
-    rasterize,
+)
+from actionmeshv2.representations.gaussians.matching import (
+    match_camera,
+    render,
+    seen_from,
 )
 from actionmeshv2.representations.gaussians.skinning import _quaternions
 from actionmeshv2.video import on_white
 from PIL import Image
-from scipy.ndimage import gaussian_filter, gaussian_filter1d
+from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
@@ -254,37 +258,6 @@ def _camera(
     return viewmat, np.array([[focal, 0, half], [0, focal, half], [0, 0, 1.0]])
 
 
-def _render(
-    gaussians: Gaussians,
-    viewmat: np.ndarray,
-    intrinsics: np.ndarray,
-    size: int = RENDER_SIZE,
-) -> tuple[np.ndarray, np.ndarray]:
-    """(size, size, 3) uint8 render on white, and its (size, size) uint8 alpha."""
-    device = gaussians.positions.device
-    colors, alphas = rasterize(
-        gaussians,
-        torch.from_numpy(viewmat)[None].float().to(device),
-        torch.from_numpy(intrinsics)[None].float().to(device),
-        size,
-    )
-    image = (colors[0] + 1 - alphas[0]).clamp(0, 1) * 255
-    alpha = alphas[0, ..., 0].clamp(0, 1) * 255
-    return (
-        image.round().byte().cpu().numpy(),
-        alpha.round().byte().cpu().numpy(),
-    )
-
-
-def _turned(side: float, up: float = 0.0) -> np.ndarray:
-    """Axes (see ``_camera``) of a camera turned from the front (+Z) by degrees to the
-    side (towards +X) and up, looking back at the middle."""
-    a, b = np.radians([side, up])
-    back = np.array([np.sin(a) * np.cos(b), np.sin(b), np.cos(a) * np.cos(b)])
-    right = np.array([np.cos(a), 0.0, -np.sin(a)])
-    return np.stack([right, np.cross(right, back), -back])
-
-
 def _place(gaussians: Gaussians, detector: Detector) -> np.ndarray:
     """(468, 3) landmarks on the Gaussians, posed as the first frame, whose face may look
     to any side: triangulated from renders around the head."""
@@ -292,8 +265,8 @@ def _place(gaussians: Gaussians, detector: Detector) -> np.ndarray:
     low, high = np.quantile(solid, [0.002, 0.998], axis=0)
     span = 1.15 * float((high - low).max())
     for side in SIDES_AROUND:
-        viewmat, intrinsics = _camera((low + high) / 2, _turned(side), span)
-        points = _find(*_render(gaussians, viewmat, intrinsics), detector)
+        viewmat, intrinsics = _camera((low + high) / 2, seen_from(side), span)
+        points = _find(*render(gaussians, viewmat, intrinsics, RENDER_SIZE), detector)
         if points is None:
             continue
         # The middle of the head: of the Gaussians drawn over the face.
@@ -325,12 +298,12 @@ def _triangulated(
     views: list[tuple[float, float]],
 ) -> np.ndarray | None:
     """(468, 3) landmarks of a face of a ``size``, around a ``center``, from its renders
-    at ``views`` (see ``_turned``); None if fewer than 3 show it, or if they disagree:
+    at ``views`` (see ``seen_from``); None if fewer than 3 show it, or if they disagree:
     what looked like a face from one side is not one."""
     matrices, seen = [], []
     for side, up in views:
-        viewmat, intrinsics = _camera(center, _turned(side, up), 2.6 * size)
-        points = detector(_render(gaussians, viewmat, intrinsics)[0])
+        viewmat, intrinsics = _camera(center, seen_from(side, up), 2.6 * size)
+        points = detector(render(gaussians, viewmat, intrinsics, RENDER_SIZE)[0])
         if points is not None:
             matrices.append(intrinsics @ viewmat[:3])
             seen.append(points)
@@ -535,7 +508,9 @@ def _poses(
     facing = _facing(placed)
     tracked, poses, last = [], [], None
     for frame, turned in zip(frames, nodes.as_matrix(), strict=True):
-        expected = _turned(0) @ turned  # the first frame is seen from the front, nearly
+        expected = (
+            seen_from(0) @ turned
+        )  # the first frame is seen from the front, nearly
         found: list[_Pose] = []
 
         def accept(points: np.ndarray) -> bool:
@@ -577,69 +552,16 @@ def _first_axes(
     around ``center``, when no landmark tells: from the camera whose render matches the
     whole frame best. The asset is seen from the front in it, but maybe from a little
     above or below, and from near, which adds to it for what is high in the picture."""
-    solid = gaussians.positions[gaussians.opacities >= 0.1].double().cpu().numpy()
-    low, high = np.quantile(solid, [0.002, 0.998], axis=0)
-    middle, height = (low + high) / 2, float((high - low).max())
-    left, top, right, bottom = frame.getchannel("A").getbbox()
-    side = max(right - left, bottom - top) * 1.2
-    x, y = (left + right) / 2, (top + bottom) / 2
-    box = (x - side / 2, y - side / 2, x + side / 2, y + side / 2)
-
-    def camera(params: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
-        # Rotation, shift in the picture, scale, and how near it is.
-        axes = Rotation.from_rotvec(params[:3]).as_matrix() @ _turned(0)
-        distance = height / params[6]
-        viewmat = np.eye(4)
-        viewmat[:3, :3] = axes
-        viewmat[:3, 3] = -axes @ middle + [0, 0, distance]
-        focal = size / 1.2 / height * np.exp(params[5]) * distance
-        u, v = size * (0.5 + params[3:5])
-        return viewmat, np.array([[focal, 0, u], [0, focal, v], [0, 0, 1.0]])
-
-    def picture(image: np.ndarray, alpha: np.ndarray, blur: float) -> np.ndarray:
-        # The outline counts as much as the colors, which differ a little.
-        planes = np.dstack([image, 2.0 * alpha]) / 255
-        return gaussian_filter(planes, (blur, blur, 0)).ravel()
-
-    params = np.array([0, 0, 0, 0, 0, 0, 0.4])
-    usual = np.array([0.35, 0.15, 0.1, 0.1, 0.1, 0.2, 0.3])  # sizes of the unknowns
-    bound = np.array([0.6, 0.3, 0.3, 0.3, 0.3, 0.5, 0.39])
-    for size, blur in ((96, 3.0), (192, 2.0)):
-        crop = frame.crop([round(b) for b in box]).resize((size, size), Image.BOX)
-        target = picture(
-            np.asarray(on_white(crop)), np.asarray(crop.getchannel("A")), blur
-        )
-
-        def misfit(params: np.ndarray) -> np.ndarray:
-            shown = picture(*_render(gaussians, *camera(params, size), size), blur)
-            prior = (params - [0, 0, 0, 0, 0, 0, 0.4]) / usual
-            return np.append((shown - target) / 0.1, 0.05 * size * prior)
-
-        def slopes(params: np.ndarray) -> np.ndarray:
-            steps = 0.04 * np.diag(usual)
-            changes = [misfit(params + step) - misfit(params - step) for step in steps]
-            return np.stack(changes, axis=1) / (2 * 0.04 * usual)
-
-        params = least_squares(
-            misfit,
-            params,
-            bounds=([*-bound[:6], 0.01], [*bound[:6], 0.79]),
-            x_scale=usual,
-            jac=slopes,
-            max_nfev=12,
-        ).x
-    viewmat, intrinsics = camera(params, size)
-    shown = _render(gaussians, viewmat, intrinsics, size)[1] > 127
-    both = np.stack([shown, np.asarray(crop.getchannel("A")) > 127])
-    if both.all(axis=0).sum() < 0.8 * both.any(axis=0).sum():
+    camera, overlap = match_camera(gaussians, frame)
+    if overlap < 0.8:
         logger.warning(
             "the asset does not match the first frame (cut in it?): taken as seen "
             "right from the front, the head may be turned by some degrees"
         )
-        return _turned(0)
+        return seen_from(0)
     # As seen by a far camera on the same line: turned to look straight at the center.
-    axes = viewmat[:3, :3]
-    ray = axes @ center + viewmat[:3, 3]
+    axes = camera.viewmat[:3, :3]
+    ray = axes @ center + camera.viewmat[:3, 3]
     ray = ray / np.linalg.norm(ray)
     turn = np.cross([0, 0, 1.0], ray)
     turn = turn / max(np.linalg.norm(turn), 1e-9) * np.arccos(np.clip(ray[2], -1, 1))
