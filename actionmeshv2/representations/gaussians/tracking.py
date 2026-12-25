@@ -39,6 +39,9 @@ NEAR, FEWEST, PATCHES = 0.12, 60, 8
 # Errors expected, in lengths of the object: of its place in the picture, held (that of
 # the character's motion) and free; and of its size there (as a share of it).
 HELD_ERROR, FREE_ERROR, SIZE_ERROR = 0.3, 0.05, 0.02
+# Shares of a depth: error of that of a frame, and that of all of them, which come from
+# the size of the object; drift of what holds it, and change of this drift, per frame
+DEPTH_ERROR, SIZE_BIAS, DRIFT, DRIFT_CHANGE = 0.03, 0.05, 0.03, 0.001
 JOIN_ERROR = 0.1  # between the place where it is released and the parabola
 OUTLIER = 6.0  # errors past which a frame counts no more
 # Degrees per frame by which the turn may change from one frame to the next, and turn
@@ -125,6 +128,9 @@ def track_object(
     holds = _holds(points, start, length, others)
     sights = _look(gaussians, scale, first, start, frames, camera, hidden, length)
     released, hold, path, gravity = _release(sights, holds, camera, length)
+    if released > 0:
+        holds[hold] = _undrifted(sights, holds[hold], camera, released)
+        released, _, path, gravity = _release(sights, [holds[hold]], camera, length)
     centers = path.copy()
     held = np.arange(len(frames)) <= released
     centers[held] = _as_seen(holds[hold].centers, sights, camera, held)[held]
@@ -365,6 +371,42 @@ def _release(
                 places = path(found.x, np.arange(frames) - last)
                 best = (cost, last, number, places, float(length * found.x[6]))
     return best[1], best[2], best[3], best[4]
+
+
+def _undrifted(
+    sights: list[_Sight | None], hold: _Hold, camera: Camera, released: int
+) -> _Hold:
+    """What holds the object, at the depth that the size of the object in the pictures
+    tells. The motion of a character is seen from one side only: the depth of a hand
+    drifts, slowly and steadily. What is wrong from the first frames on is rather the
+    size measured, and is left."""
+    seen = [t for t in range(1, released + 1) if sights[t] is not None]
+    if len(seen) < STEADY:
+        return hold
+    far = camera.project(hold.centers)[1]
+    ratios = np.log([sights[t].depths[0] / far[t] for t in seen])
+    shares = np.array([np.clip(sights[t].share, MIN_SEEN, 1) for t in seen])
+    # Unknowns: the drift at every frame after the first one, and the error of the size.
+    drifts = np.eye(released + 1, released + 1, -1)
+    slopes = np.diff(drifts, axis=0)
+    smooth = np.concatenate(
+        [slopes / DRIFT, np.diff(slopes, axis=0) / DRIFT_CHANGE]
+        + [np.eye(released + 1)[-1:] / SIZE_BIAS]
+    )
+    told = drifts[seen]
+    told[:, -1] = 1
+
+    def misfit(params: np.ndarray) -> np.ndarray:
+        # A size that is wrong, for once, counts little.
+        errors = (told @ params - ratios) * shares / DEPTH_ERROR
+        errors = 2 * np.sign(errors) * np.sqrt(np.log1p((errors / 2) ** 2))
+        return np.concatenate([errors, smooth @ params])
+
+    drift = drifts @ least_squares(misfit, np.zeros(released + 1)).x
+    drift = np.pad(drift, (0, len(far) - 1 - released), mode="edge")
+    eye = -camera.viewmat[:3, :3].T @ camera.viewmat[:3, 3]
+    centers = eye + np.exp(drift)[:, None] * (hold.centers - eye)
+    return _Hold(centers, hold.turns)
 
 
 def _as_seen(
