@@ -49,6 +49,7 @@ MAX_LIGHT, EVEN_LIGHT = 2.0, 0.01  # change of light over an object, and how unu
 SIZE_ERROR = 0.12  # of a size given: where a contact is looked for
 CONTACT = 0.05  # gap, in sizes of the object, below which something is against it
 INSIDE, WRONG_SIDE = 0.4, 6.0  # what costs a depth: things inside, or on the wrong side
+EDGE = 1  # pixels at the outline of an object whose color is a mixture
 NO_CONTACT = 0.25  # gap, in sizes of the object, from which it touches nothing
 
 
@@ -171,6 +172,23 @@ def _relit(
     light = torch.linalg.solve(products, both) @ basis.flatten(0, 1).T
     light = light.view(-1, size, size, 1).clamp(1 / MAX_LIGHT, MAX_LIGHT)
     return light * colors
+
+
+def _marks(
+    colors: torch.Tensor, main: torch.Tensor, inside: torch.Tensor
+) -> torch.Tensor:
+    """(V, S, S, 3) what is drawn on an object, from its colors: light makes its main
+    color brighter or darker, what is of another hue is a mark.
+
+    Args:
+        main: (3,) its main color.
+        inside: (V, S, S, 1) the pixels to use, 0 or 1.
+    """
+    main = main / main.norm().clamp(min=1e-6)
+    marks = colors - (colors @ main)[..., None] * main
+    count = inside.sum(dim=(1, 2), keepdim=True).clamp(min=1)
+    # A cast over all of it is no mark.
+    return (marks - (marks * inside).sum(dim=(1, 2), keepdim=True) / count) * inside
 
 
 def _blurred(images: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -461,6 +479,43 @@ class Matcher:
         change = torch.cat([colors - target, 1.5 * (alphas - alpha)], dim=3) * seen
         change = _blurred(change, blur) / size
         return change.flatten(1).double().cpu().numpy()
+
+    def compare_marks(self, views: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """How renders at (V, 4, 4) views differ from the picture, whatever the light:
+        (V,) in their outlines, as in ``compare``, and (V,) in what is drawn on the
+        object, on average over it (variances of colors). A shiny object looks lit in
+        the same way however it turns: only its marks tell that it does."""
+        size, blur = MEDIUM
+        intrinsics = self.camera.cropped(self.box, size)
+        colors, alphas = _rasterized(self.gaussians, views, intrinsics, size)
+        crop, seen = (torch.from_numpy(x).to(colors) for x in self._pictures[size])
+        seen, alpha = seen[..., None], crop[..., 3:]
+        change = _blurred(1.5 * (alphas - alpha) * seen, blur) / size
+        outlines = (change**2).sum(dim=(1, 2, 3))
+
+        both = torch.minimum(alphas, alpha * seen).permute(0, 3, 1, 2)
+        least = -torch.nn.functional.max_pool2d(-both, 2 * EDGE + 1, 1, EDGE)
+        inside = (least > 0.9).to(colors).permute(0, 2, 3, 1)
+        sure = alpha[..., 0] * seen[..., 0] > 0.9
+        if not sure.any():
+            return outlines.double().cpu().numpy(), np.zeros(len(views))
+        target = crop[..., :3]
+        shown = _marks(
+            target.expand(len(views), -1, -1, -1), target[sure].median(0)[0], inside
+        )
+        colors = colors / alphas.clamp(min=0.05)
+        pixels = colors[inside[..., 0] > 0]
+        main = pixels.median(dim=0)[0] if len(pixels) else target.new_ones(3)
+        marks = _marks(colors, main, inside)
+        shown, marks = _blurred(shown, blur / 2), _blurred(marks, blur / 2)
+        gains = (shown * marks).sum(dim=(1, 2, 3), keepdim=True)
+        gains = gains / (marks**2).sum(dim=(1, 2, 3), keepdim=True).clamp(min=1e-9)
+        change = shown - gains.clamp(1 / MAX_LIGHT, MAX_LIGHT) * marks
+        count = inside.sum(dim=(1, 2, 3)).clamp(min=0.01 * size**2)
+        return (
+            outlines.double().cpu().numpy(),
+            ((change**2).sum(dim=(1, 2, 3)) / count).double().cpu().numpy(),
+        )
 
     def refine(
         self,

@@ -130,13 +130,16 @@ The character is posed as the first frame; the object can have any orientation, 
 - The camera must not move, and the object must be seen in the first frame.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
+- **Spin.** The outline of a ball does not show its spin, and the highlight of a shiny one stays on
+  top of it. What is drawn on it tells: marks of another hue than the rest (white laces on brown
+  leather). Without any, the spin comes from the shades of the ball, and can be wrong if it is shiny.
 
 On a rendered throw (`examples/throw/render.py`, 46 frames, a ball of 28 cm at 7 to 8 m), with splats
 fitted by `orbit/fit_splat.py`, mean errors of the ball while held / in flight:
 
 | | Position | Rotation |
 |---|---|---|
-| `scene_to_4d.py` | 10 / 10 cm | 6 / 5 degrees |
+| `scene_to_4d.py` | 10 / 10 cm | 7 / 5 degrees |
 | Both in one splat, `video_to_4d.py --skin` | 62 / 276 cm | 55 / 105 degrees |
 
 On a real throw (the `football` sequence of the
@@ -145,14 +148,17 @@ On a real throw (the `football` sequence of the
 research only, not included), from one of its cameras at 640 x 360, masks from SAM 2, against the
 place of the ball measured with the others:
 
-| | Position | Long axis of the ball |
-|---|---|---|
-| `scene_to_4d.py` | 7 / 2 cm | 15 / 11 degrees |
-| Both in one splat, `video_to_4d.py --skin` | 12 / 119 cm | |
+| | Position | Long axis of the ball | Rotation, spin included |
+|---|---|---|---|
+| `scene_to_4d.py` | 7 / 2 cm | 11 / 5 degrees | 14 / 13 degrees |
+| Both in one splat, `video_to_4d.py --skin` | 12 / 119 cm | | |
 
-The error is mostly in the depth while it is held: the ball starts 16 cm too far, as the fingers it
-hides are missing from the splat of the thrower. The release is found 2 frames early. While a hand hides
-most of the ball, its rotation can be wrong for a few frames.
+It spins by 42 degrees per frame, as in the video. The other cameras give the place and the axis; the
+spin is measured on the laces, in the same view. The error of the position is mostly in the depth while
+it is held: the ball starts 16 cm too far, as the fingers it hides are missing from the splat of the
+thrower. The next frames do not correct this: the depth of the animated hands drifts by as much. The
+release is found 2 frames early, the spin starts at the right one. While a hand hides most of the ball,
+it turns with the hand.
 
 Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
 
