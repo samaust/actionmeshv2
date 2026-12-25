@@ -29,6 +29,7 @@ from actionmeshv2.representations.gaussians.bounces import (
 from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.matching import Matcher, MEDIUM
+from actionmeshv2.representations.gaussians.pace import frame_times, with_missing
 from PIL import Image
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
@@ -82,7 +83,8 @@ class Track:
         held: (T,) booleans: the frames at which something holds it.
         bounces: The times when it bounces on the ground, in frames.
         seen: (T,) booleans: the frames whose picture was used.
-        gravity: Fall of the parabola, in units of the scene per frame squared.
+        gravity: Fall of the parabola, in units of the scene per frame squared (counting
+            frames that are missing from the video, see ``pace``).
     """
 
     matrices: np.ndarray
@@ -140,14 +142,22 @@ def track_object(
     start = matrix[:3, :3] @ middle + matrix[:3, 3]
     length = 2 * float(np.quantile(np.linalg.norm(points - start, axis=1), 0.998))
 
-    holds = _holds(points, start, length, others)
     sights = _look(gaussians, scale, first, start, frames, cameras, hidden, length)
+    # Those that are missing are put back, not seen.
+    unknown = np.full(2, np.nan)
+    times = frame_times(
+        np.array([unknown if x is None else x.centers[0] for x in sights])
+    )
+    others, cameras = with_missing(others, cameras, times)
+    known = dict(zip(times.tolist(), sights, strict=True))
+    sights = [known.get(t) for t in range(times[-1] + 1)]
+    holds = _holds(points, start, length, others)
     ground = _ground(others) + (start[1] - float(points[:, 1].min()))
     places = _places(sights, holds, cameras, others, length)
-    phases = find_phases(places, cameras, len(frames), length, ground)
+    count = len(sights)
+    phases = find_phases(places, cameras, count, length, ground)
     later = phases.arcs.max() > 1 or (phases.arcs.max() and phases.held[-1])
     # Up to where it bounces, or is caught.
-    count = len(frames)
     until = int(phases.frames(1)[-1]) + 1 if later else count
     released, hold, path, gravity = _release(sights[:until], holds, cameras, length)
     if released > 0:
@@ -169,16 +179,19 @@ def track_object(
     axis = _own_axis(solid)
     rotations = _rotations(sights, first, turns, phases.arcs, cameras.axes, axis)
 
-    matrices = np.tile(np.eye(4), (len(frames), 1, 1))
+    matrices = np.tile(np.eye(4), (count, 1, 1))
     matrices[:, :3, :3] = scale * rotations
     matrices[:, :3, 3] = centers - scale * np.einsum("tij,j->ti", rotations, middle)
     if np.allclose(rotations[0], first):
         matrices[0] = matrix
-    seen = np.array([sight is not None for sight in sights])
-    logger.info(f"Object: seen in {seen.sum()} of {count} frames, {_told(phases)}")
+    seen = np.array([sight is not None for sight in sights])[times]
+    phases = Phases(phases.arcs[times], phases.bounced, gravity)
+    bounces = np.interp(bounces, times, np.arange(len(times))).tolist()
+    released = int(np.searchsorted(times, released, side="right")) - 1
+    logger.info(f"Object: seen in {seen.sum()} of {len(seen)} frames, {_told(phases)}")
     if bounces:
         logger.info(f"Object: bounces at {', '.join(f'{x:.1f}' for x in bounces)}")
-    return Track(matrices, released, phases.held, bounces, seen, gravity)
+    return Track(matrices[times], released, phases.held, bounces, seen, gravity)
 
 
 def _told(phases: Phases) -> str:

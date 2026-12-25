@@ -147,6 +147,10 @@ orientation, place and size.
 - **Spin.** The outline of a ball does not show its spin, and the highlight of a shiny one stays on
   top of it. What is drawn on it tells: marks of another hue than the rest (white laces on brown
   leather). Without any, the spin comes from the shades of the ball, and can be wrong if it is shiny.
+- **Missing frames.** A video that was sped up, or converted to fewer frames per second, by leaving
+  frames out jumps at regular steps, and no parabola goes through it. This is found from the pace of the
+  object, and the missing frames are put back while it is followed. The result has the frames of the
+  video.
 
 On a rendered throw (`examples/throw/render.py`, 46 frames, a ball of 28 cm at 7 to 8 m), with splats
 fitted by `orbit/fit_splat.py`, mean errors of the ball while held / in flight:
