@@ -115,13 +115,21 @@ python inference/scene_to_4d.py --input video.mp4 \
   --object football.ply masks/football --fov 60 --output output/throw
 ```
 
-The character is posed as the first frame; the object can have any orientation, place and size.
+The character is posed as the first frame, or as `--asset_frame`; the object can have any
+orientation, place and size.
 
 - **First frame.** The camera is found from the character, then the object by matching renders of
   it to its picture. How far it is comes from what it touches, both hands if they hold it (3 to
   5 cm off on average over 12 rendered holds): it must be held, or lie on something of the
   character. If not, add its longest dimension after its masks, in units of the
   character's splat; the depth is then less precise.
+- **`--asset_frame N`.** Make the splat of the character from a frame where its hands are empty (e.g.
+  after the throw), if there is one, and give its number. A splat made from the first frame lacks the
+  fingers that the object hides, and they tell how far it is: without them, a ball started 19 cm off in
+  a rendered hold, 2 cm with the splat of a later frame. What comes before frame N is generated
+  backwards, as ActionMeshV2 starts from a known first frame. This was tested on a rendered throw with
+  its true motion in place of the one ActionMeshV2 would generate: how well it follows a video played
+  backwards is not measured yet.
 - **Then.** ActionMeshV2 moves the character. The object goes with what holds it, up to the frame
   where a parabola and a free spin (with its wobble) explain the video better. A second catch is
   not looked for.

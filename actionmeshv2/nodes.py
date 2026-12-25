@@ -77,10 +77,12 @@ def select_nodes(
     return candidates[indices[0]]
 
 
-def smooth_positions(positions: torch.Tensor, smoothing: float) -> torch.Tensor:
+def smooth_positions(
+    positions: torch.Tensor, smoothing: float, asset_frame: int = 0
+) -> torch.Tensor:
     """(T, K, 3) node positions smoothed over time by a Gaussian kernel of sigma =
-    sqrt(2 * ``smoothing``) frames (0: off). Frame 0, the reference, is kept as is;
-    rotations are not smoothed."""
+    sqrt(2 * ``smoothing``) frames (0: off). Frame ``asset_frame``, the reference,
+    is kept as is; rotations are not smoothed."""
     num_frames = positions.shape[0]
     if smoothing == 0 or num_frames < 2:
         return positions.clone()
@@ -96,7 +98,7 @@ def smooth_positions(positions: torch.Tensor, smoothing: float) -> torch.Tensor:
     signals = F.pad(signals, (radius, radius), mode="replicate")
     smoothed = F.conv1d(signals, kernel).reshape(*positions.shape[1:], num_frames)
     smoothed = smoothed.permute(2, 0, 1).to(positions.dtype)
-    smoothed[0] = positions[0]
+    smoothed[asset_frame] = positions[asset_frame]
     return smoothed
 
 

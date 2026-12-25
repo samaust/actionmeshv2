@@ -4,7 +4,8 @@ throws, or that move beside it.
 ActionMeshV2 moves one asset. Here it moves the main one alone, the others masked out of
 its frames. Each object is then put into the scene by its picture in the first frame
 (``matching``), and followed through the video (``tracking``). Everything is in the frame
-of the main asset: Y-up, seen from the front (+Z) in the first frame.
+of the main asset: Y-up, seen from the front (+Z) in the frame of the video that shows its
+pose.
 """
 
 import json
@@ -65,6 +66,7 @@ class Scene:
         tracks: The motion of each.
         camera: The camera of the video.
         size: Width and height of its pictures.
+        asset_frame: The frame that shows the main asset in its own pose.
     """
 
     name: str
@@ -73,6 +75,7 @@ class Scene:
     tracks: list[Track]
     camera: Camera
     size: tuple[int, int]
+    asset_frame: int = 0
 
     def frame(self, t: int) -> Gaussians:
         """All the Gaussians of a frame, the main asset first."""
@@ -97,6 +100,7 @@ class Scene:
             "world_to_camera": self.camera.viewmat.tolist(),
             "intrinsics": self.camera.intrinsics.tolist(),
             "main": self.name,
+            "asset_frame": self.asset_frame,
             "objects": {},
         }
         for item, track in zip(self.objects, self.tracks, strict=True):
@@ -148,6 +152,7 @@ def animate_scene(
     masks: list[np.ndarray],
     objects: list[SceneObject],
     fov: float,
+    asset_frame: int = 0,
 ) -> Scene:
     """Animate an asset, and rigid objects beside it, to follow a video of all of them,
     by a camera that does not move.
@@ -155,24 +160,28 @@ def animate_scene(
     Args:
         amv2: The pipeline, for 3D Gaussians that are skinned (``GaussiansConfig.skin``).
         frames: (T,) the whole pictures of the video.
-        asset: PLY file of the main asset, posed as the first frame, Y-up.
+        asset: PLY file of the main asset, posed as frame ``asset_frame``, Y-up.
         masks: (T,) (H, W) booleans, where the video shows it.
         objects: The others.
         fov: Degrees that the pictures span horizontally.
+        asset_frame: Better one where nothing hides the main asset: what an object hides
+            of the hand that holds it is missing from an asset made from this frame, and
+            the hand tells how far the object is.
     """
     for item in objects:
         if not item.masks[0].any():
             raise ValueError(f"{item.name} is not seen in the first frame")
     alone = [_masked(frame, mask) for frame, mask in zip(frames, masks, strict=True)]
     crops = preprocess_frames(alone, lambda frame: frame)
-    animation = amv2.animate(crops, asset)
+    animation = amv2.animate(crops, asset, asset_frame)
     assert isinstance(animation, GaussiansAnimation)
 
     device = amv2.device
+    around = _any([item.masks[asset_frame] for item in objects])
+    posed = animation.frames[asset_frame].to(device)
+    camera, overlap = match_camera(posed, alone[asset_frame], around, fov)
+    _check("the main asset", overlap, asset_frame)
     main = animation.frames[0].to(device)
-    around = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
-    camera, overlap = match_camera(main, alone[0], around[0], fov)
-    _check("the main asset", overlap)
     tracks = []
     for item in objects:
         gaussians = item.gaussians.to(device)
@@ -183,7 +192,7 @@ def animate_scene(
         placed = match_object(
             gaussians, pictures[0], camera, main, hidden[0], item.size
         )
-        _check(item.name, placed.overlap)
+        _check(item.name, placed.overlap, 0)
         if placed.rivals:
             logger.warning(
                 f"{item.name}: {len(placed.rivals) + 1} rotations match the first frame "
@@ -195,7 +204,8 @@ def animate_scene(
             )
         )
     name = os.path.splitext(os.path.basename(asset))[0]
-    return Scene(name, animation, objects, tracks, camera, frames[0].size)
+    size = frames[0].size
+    return Scene(name, animation, objects, tracks, camera, size, asset_frame)
 
 
 def load_object(path: str) -> Gaussians:
@@ -208,8 +218,8 @@ def load_object(path: str) -> Gaussians:
     return gaussians
 
 
-def _check(name: str, overlap: float) -> None:
-    message = f"{name}: {100 * overlap:.0f}% of overlap with the first frame"
+def _check(name: str, overlap: float, frame: int) -> None:
+    message = f"{name}: {100 * overlap:.0f}% of overlap with frame {frame}"
     if overlap < MIN_MATCH:
         logger.warning(f"{message}: does the asset look like it?")
     else:

@@ -10,7 +10,7 @@
         --asset character.ply --masks masks/character \\
         --object football.ply masks/football --fov 60 --output output/throw
 
-The character is posed as the first frame, Y-up; an object can have any orientation,
+The character is posed as the first frame, or as --asset_frame, Y-up; an object can have any orientation,
 place and size. Masks are images, one per frame (white: seen), or a video, e.g. from
 SAM 2. The camera must not move.
 
@@ -43,6 +43,13 @@ def _parser() -> argparse.ArgumentParser:
     files.add_argument("--input", required=True, help="Video file, or folder of frames")
     files.add_argument(
         "--asset", required=True, help="3D Gaussians (PLY) of the character"
+    )
+    files.add_argument(
+        "--asset_frame",
+        type=int,
+        help="Frame of the video that shows the pose of the character, counted as "
+        "--start_frame. One where the hands are empty is best: what an object hides is "
+        "missing from the asset (default: the first frame used)",
     )
     files.add_argument("--masks", required=True, help="Its masks: folder, or video")
     files.add_argument(
@@ -110,6 +117,20 @@ def _load_masks(path: str, args: argparse.Namespace, size: tuple) -> list[np.nda
     return masks
 
 
+def _asset_frame(args: argparse.Namespace, count: int) -> int:
+    """--asset_frame among the ``count`` frames used."""
+    if args.asset_frame is None:
+        return 0
+    index, rest = divmod(args.asset_frame - args.start_frame, args.stride)
+    if rest or not 0 <= index < count:
+        last = args.start_frame + (count - 1) * args.stride
+        raise ValueError(
+            f"--asset_frame {args.asset_frame} is not used: frames {args.start_frame} "
+            f"to {last}, every {args.stride}"
+        )
+    return index
+
+
 def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     args = _parser().parse_args()
@@ -123,6 +144,7 @@ def main() -> None:
         raise ValueError(
             f"at least {window_size} frames are needed: {len(frames)} read"
         )
+    asset_frame = _asset_frame(args, len(frames))
     size = frames[0].size
     masks = _load_masks(args.masks, args, size)
     for path, folder, *rest in args.object:
@@ -151,7 +173,9 @@ def main() -> None:
         gaussians=GaussiansConfig(skin=True),
     )
     amv2.load_models()
-    scene = animate_scene(amv2, frames, args.asset, masks, objects, args.fov)
+    scene = animate_scene(
+        amv2, frames, args.asset, masks, objects, args.fov, asset_frame
+    )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")
 

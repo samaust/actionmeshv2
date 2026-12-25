@@ -252,7 +252,9 @@ class ActionMeshV2:
     # ------------------------------------------------------------------
 
     @torch.no_grad()
-    def animate(self, frames: list[Image.Image], asset: Any = None) -> Animation:
+    def animate(
+        self, frames: list[Image.Image], asset: Any = None, asset_frame: int = 0
+    ) -> Animation:
         """Animate an asset to follow the motion of a video.
 
         Args:
@@ -262,6 +264,9 @@ class ActionMeshV2:
                 ``trimesh.Trimesh`` or mesh file (mesh representation), ``Gaussians``
                 or a PLY file (3D Gaussians). None: generated from the first frame
                 (Video → 4D).
+            asset_frame: The frame that shows the pose of the asset, if not the first
+                (3D Gaussians only). What comes before it is generated backwards: the
+                model starts from a known first frame (see ``_sides``).
 
         Returns:
             The animation, in the frame of the input asset: a ``MeshAnimation`` or a
@@ -279,6 +284,10 @@ class ActionMeshV2:
             raise ValueError(
                 "frames must be RGBA squares of the subject: use video.preprocess_frames"
             )
+        if not 0 <= asset_frame < len(frames):
+            raise ValueError(f"no frame {asset_frame} among {len(frames)}")
+        if asset_frame > 0 and representation.name != "gaussians":
+            raise ValueError("only 3D Gaussians can be posed as another frame")
         start = time.perf_counter()
         mode = "Video → 4D" if asset is None else "{Video + 3D} → 4D"
         self._log(f"{mode}: {len(frames)} frames")
@@ -286,8 +295,8 @@ class ActionMeshV2:
 
         # 1. Reference asset, in the model frame.
         if asset is None:
-            with self._stage("Reference generated from the first frame"):
-                reference = representation.generate(frames[0], config.seed)
+            with self._stage(f"Reference generated from frame {asset_frame}"):
+                reference = representation.generate(frames[asset_frame], config.seed)
         else:
             reference = representation.load(asset)
 
@@ -299,10 +308,17 @@ class ActionMeshV2:
         with self._stage("Video features"):
             video_features = self._encode_video(frames)
         with self._stage("Node sequence generation"):
-            positions, rotations = self._generate_poses(
-                video_features, identity, nodes_ref
-            )
-        positions = smooth_positions(positions, representation.config.smoothing)
+            count, K = len(frames), len(nodes_ref)
+            positions = torch.empty(count, K, 3, device=self.device)
+            rotations = torch.empty(count, K, 3, 3, device=self.device)
+            for clip, kept in _sides(count, asset_frame, config.window_size):
+                side = self._generate_poses(
+                    video_features[:, clip], identity, nodes_ref
+                )
+                positions[clip[:kept]] = side[0][:kept].to(positions)
+                rotations[clip[:kept]] = side[1][:kept].to(rotations)
+        smoothing = representation.config.smoothing
+        positions = smooth_positions(positions, smoothing, asset_frame)
 
         # 4. Animated asset, in the frame of the input asset.
         asset_from_model = torch.linalg.inv(reference.model_from_asset)
@@ -315,10 +331,15 @@ class ActionMeshV2:
             node_indices=reference.asset_indices[node_indices.cpu().numpy()],
             identity=identity.cpu(),
         )
+        # The representation takes the reference pose first.
+        order = sorted(range(len(frames)), key=lambda t: t != asset_frame)
         with self._stage("Animated asset"):
             animation = representation.animate(
-                reference, node_indices, positions, rotations, animation
+                reference, node_indices, positions[order], rotations[order], animation
             )
+        if asset_frame > 0:
+            posed = dict(zip(order, animation.frames, strict=True))
+            animation.frames = [posed[t] for t in range(len(frames))]
         self._log(f"Done in {time.perf_counter() - start:.1f} s")
         return animation
 
@@ -570,6 +591,22 @@ class ActionMeshV2:
         yield
         if self.verbose:
             logger.info(f"{name} ({time.perf_counter() - start:.1f} s)")
+
+
+def _sides(
+    num_frames: int, asset_frame: int, window_size: int
+) -> list[tuple[list[int], int]]:
+    """The clips to generate, each from ``asset_frame``: to the last frame, and back to
+    the first one. The frames of each in order, and how many to keep: a clip shorter
+    than a window goes back and forth to fill it."""
+    clips = []
+    for end, step in ((num_frames, 1), (-1, -1)):
+        clip = np.arange(asset_frame, end, step)
+        if len(clip) > 1:
+            missing = max(window_size - len(clip), 0)
+            padded = np.pad(clip, (0, missing), mode="reflect")
+            clips.append((padded.tolist(), len(clip)))
+    return clips
 
 
 def _window_slices(num_frames: int, window_size: int) -> list[slice]:
