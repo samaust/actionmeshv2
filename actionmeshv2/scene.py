@@ -121,6 +121,8 @@ class Scene:
             )
             report["objects"][item.name] = {
                 "last_frame_held": track.released,
+                "held": track.held.tolist(),
+                "bounces": track.bounces,
                 "seen": track.seen.tolist(),
                 "asset_to_scene": track.matrices.tolist(),
             }

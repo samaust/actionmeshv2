@@ -131,8 +131,11 @@ orientation, place and size.
 - **Then.** ActionMeshV2 moves the character. Its motion drifts from the video, so the nodes are moved
   to match its outline and colors in every frame (`--no_follow`: not). The object goes with what holds
   it, its depth corrected steadily by its size in the video, up to the frame
-  where a parabola and a free spin (with its wobble) explain the video better. A second catch is
-  not looked for.
+  where a parabola and a free spin (with its wobble) explain the video better.
+- **Bounces and catches.** It may then bounce on the ground, be caught, by any hand, and be free again,
+  as often as needed (a dribble). It is held in the frames where it goes with what is close to it. The
+  ground is as low as the feet of the character: it tells how far the ball is at each bounce. Other
+  bounces (on a wall, a table) are not looked for.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
 - **`--camera FOLDER`**, if the camera moves: the results of [ViPE](https://github.com/nv-tlabs/vipe)
@@ -186,11 +189,24 @@ The thrower is closer in 3D as well: from 6.9 to 4.6 cm to a splat of his true p
 from frame 0), from 3.9 to 2.9 cm at frame 0 (splat from frame 30). These corrections were measured on a
 CPU, on the saved motion of a run, with a third of the Gaussians.
 
+On a rendered dribble (72 frames at 25 per second, 4 bounces, 5 holds from hand to hand) by a camera
+that turns by 16 degrees around the player and moves by 1 m, on a CPU. ActionMeshV2 is replaced by the
+true motion with a drift of 10 cm in depth, and ViPE by the true camera with errors of 1 to 3 cm:
+
+| | Ball: held / free | Rotation | Player |
+|---|---|---|---|
+| With `--camera` | 5 / 4 cm | 4 / 7 degrees | 6 cm |
+| Without | 14 / 19 cm | 10 / 14 degrees | 19 cm |
+
+The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. In one of the 8
+flights, the spin is 35 degrees off. This has not been tried on a real dribble yet: blur, and a real
+motion of ActionMeshV2, will be harder.
+
 Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
 
 The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
-nodes each), and `scene.json`: the camera, the place of each object at every frame, and the last
-frame at which it is held.
+nodes each), and `scene.json`: the camera and the place of each object at every frame, when it is held,
+and when it bounces.
 
 ### Python
 
