@@ -126,6 +126,18 @@ The character is posed as the first frame; the object can have any orientation, 
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
 - The camera must not move, and the object must be seen in the first frame.
+- **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
+  is found either way, but a ball lit from one side flashes as it spins.
+
+On a rendered throw (`examples/throw/render.py`, 46 frames, a ball of 28 cm at 7 to 8 m), with splats
+fitted by `orbit/fit_splat.py`, mean errors of the ball while held / in flight:
+
+| | Position | Rotation |
+|---|---|---|
+| `scene_to_4d.py` | 10 / 10 cm | 6 / 5 degrees |
+| Both in one splat, `video_to_4d.py --skin` | 62 / 276 cm | 55 / 105 degrees |
+
+Finding the ball takes about 4 minutes on an A40, after the minute of ActionMeshV2.
 
 The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
 nodes each), and `scene.json`: the camera, the place of each object at every frame, and the last
