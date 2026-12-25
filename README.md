@@ -118,8 +118,9 @@ python inference/scene_to_4d.py --input video.mp4 \
 The character is posed as the first frame; the object can have any orientation, place and size.
 
 - **First frame.** The camera is found from the character, then the object by matching renders of
-  it to its picture. How far it is comes from what it touches: it must be held, or lie on
-  something of the character. If not, add its longest dimension after its masks, in units of the
+  it to its picture. How far it is comes from what it touches, both hands if they hold it (3 to
+  5 cm off on average over 12 rendered holds): it must be held, or lie on something of the
+  character. If not, add its longest dimension after its masks, in units of the
   character's splat; the depth is then less precise.
 - **Then.** ActionMeshV2 moves the character. The object goes with what holds it, up to the frame
   where a parabola and a free spin (with its wobble) explain the video better. A second catch is

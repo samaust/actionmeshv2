@@ -17,7 +17,13 @@ import torch
 from actionmeshv2.representations.gaussians.gaussians import Gaussians, rasterize
 from actionmeshv2.video import on_white
 from PIL import Image
-from scipy.ndimage import distance_transform_edt, gaussian_filter, minimum_filter
+from scipy.ndimage import (
+    binary_erosion,
+    distance_transform_edt,
+    gaussian_filter,
+    gaussian_filter1d,
+    minimum_filter,
+)
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
@@ -41,6 +47,8 @@ UNSURE = (
 MAX_GAIN = 1.6  # of a color, between an asset and the video
 MAX_LIGHT, EVEN_LIGHT = 2.0, 0.01  # change of light over an object, and how unusual
 SIZE_ERROR = 0.12  # of a size given: where a contact is looked for
+CONTACT = 0.05  # gap, in sizes of the object, below which something is against it
+INSIDE, WRONG_SIDE = 0.4, 6.0  # what costs a depth: things inside, or on the wrong side
 NO_CONTACT = 0.25  # gap, in sizes of the object, from which it touches nothing
 
 
@@ -630,9 +638,9 @@ def _touching(
     box: tuple[float, float, float],
     around: float | None = None,
 ) -> tuple[float, float]:
-    """The factor of the depth (and of the size) of an object at which it touches others,
-    neither in front of what hides it nor behind what it hides, and the gap left between
-    them, in sizes of the object.
+    """The factor of the depth (and of the size) of an object at which the others are the
+    most against it, neither in front of what hides it nor behind what it hides, and the
+    gap left between them, in sizes of the object (negative: inside).
 
     Args:
         solid: (M, 3) centers of its Gaussians.
@@ -674,28 +682,31 @@ def _touching(
     centers = ((np.arange(grid) + 0.5) / grid * side)[:, None]
     rows = (top + centers).astype(int).clip(0, visible.shape[0] - 1)
     columns = (left + centers).astype(int).clip(0, visible.shape[1] - 1).T
+    # Where one hides the other for sure: not at the edges.
     both = np.isfinite(ours) & np.isfinite(theirs)
-    front, back = both & visible[rows, columns], both & hidden[rows, columns]
+    front = both & binary_erosion(visible[rows, columns])
+    back = both & binary_erosion(hidden[rows, columns])
+    back &= binary_erosion(np.isfinite(ours), iterations=2)
 
-    def gap(factor: float) -> float:
+    def gaps(factor: float) -> np.ndarray:
+        """Distances of the others to the surface (negative: inside), in sizes."""
         moved = (near - eye - factor * (middle - eye)) / factor
         distance = np.linalg.norm(moved, axis=1)
         close = distance < 3 * radius
         if not close.any():
-            return float(distance.min() - radius) / (2 * radius)
+            return np.array([(distance.min() - radius) / (2 * radius)])
         direction = moved[close] / np.maximum(distance[close, None], 1e-9)
-        left_over = distance[close] - surface[tree.query(direction)[1]]
-        few = min(5, len(left_over)) - 1  # a stray Gaussian does not count
-        return float(np.partition(left_over, few)[few]) / (2 * radius)
+        around = surface[tree.query(direction, k=min(4, len(surface)))[1]]
+        return (distance[close] - around.reshape(len(direction), -1).mean(axis=1)) / (
+            2 * radius
+        )
 
     def wrong(factor: float) -> float:
-        # Depths on the wrong side of each other, where one hides the other.
-        misses = np.zeros((grid, grid))
-        with np.errstate(invalid="ignore"):
-            misses[front] = (factor * ours - theirs)[front]
-            misses[back] = (theirs - factor * ours)[back]
-        count = max(int((front | back).sum()), 1)
-        return float(np.maximum(misses, 0).sum() / count) / (2 * radius)
+        """Share of the picture where the one that hides the other is behind it."""
+        ahead = (factor * ours[front] - theirs[front]) / (2 * radius)
+        behind = (theirs[back] - factor * ours[back]) / (2 * radius)
+        misses = np.concatenate([ahead, behind]) / CONTACT
+        return float(np.clip(misses, 0, 1).mean()) if len(misses) else 0.0
 
     # Every depth around the others.
     now = float(camera.project(middle[None])[1][0])
@@ -705,7 +716,16 @@ def _touching(
     if around is not None:
         low, high = (1 - SIZE_ERROR) * around, (1 + SIZE_ERROR) * around
     factors = np.linspace(low, high, 400)
-    gaps = np.array([gap(x) for x in factors])
-    costs = np.abs(gaps) + 2 * np.array([wrong(x) for x in factors])
-    best = int(costs.argmin())
-    return float(factors[best]), float(gaps[best])
+    all_gaps = [gaps(x) for x in factors]
+    # A stray Gaussian does not count.
+    nearest = np.array([np.sort(x)[: min(5, len(x))][-1] for x in all_gaps])
+    # Held, as much as possible of the others is against it, and little inside: hands
+    # close around it, and splats are not exact. The first contact is often a wrong one.
+    against = np.array([(np.abs(x) < CONTACT).sum() for x in all_gaps], float)
+    deep = np.array([np.clip(-x / CONTACT - 1, 0, 2).sum() / 2 for x in all_gaps])
+    costs = np.abs(nearest)
+    if against.max() >= 5:
+        costs = (INSIDE * deep - against) / against.max()
+    costs = costs + WRONG_SIDE * np.array([wrong(x) for x in factors])
+    best = int(gaussian_filter1d(costs, 1.0, mode="nearest").argmin())
+    return float(factors[best]), float(nearest[best])
