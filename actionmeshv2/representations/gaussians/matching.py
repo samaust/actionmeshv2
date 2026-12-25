@@ -25,6 +25,7 @@ from scipy.spatial.transform import Rotation
 logger = logging.getLogger("actionmeshv2")
 
 PRIOR = 0.05  # weight of the usual values of the camera
+MAX_DRAWN = 10_000_000  # Gaussians drawn at a time, over all views
 MARGIN = 1.2  # side of the windows compared, in sizes of the subject
 CAMERA_LEVELS = (96, 3.0), (192, 2.0)  # pixels of the window, blur
 # An object of any orientation: rotations compared as they are, then the best of them
@@ -32,6 +33,7 @@ CAMERA_LEVELS = (96, 3.0), (192, 2.0)  # pixels of the window, blur
 ROTATIONS, COARSE = 768, (40, 1.0)
 REFINED, MEDIUM = 24, (64, 1.5)
 FINISHED, FINE = 4, (128, 1.5)
+OBJECT_MARGIN = 1.6  # side of the window around an object, in sizes of it
 RIVAL_ANGLE, RIVAL_COST = 25.0, 1.15  # degrees, and times the best cost, of a rival
 MAX_GAIN = 1.6  # of a color, between an asset and the video
 SIZE_ERROR = 0.12  # of a size given: where a contact is looked for
@@ -118,7 +120,12 @@ def _rasterized(
     device = gaussians.positions.device
     views = torch.from_numpy(np.asarray(viewmats)).float().to(device)
     pixels = torch.from_numpy(intrinsics).float().to(device)
-    return rasterize(gaussians, views, pixels.expand(len(views), 3, 3), size)
+    parts = [
+        rasterize(gaussians, part, pixels.expand(len(part), 3, 3), size)
+        for part in views.split(max(1, MAX_DRAWN // len(gaussians)))
+    ]
+    colors, alphas = zip(*parts)
+    return torch.cat(colors), torch.cat(alphas)
 
 
 def _window(alpha: np.ndarray, margin: float = MARGIN) -> tuple[float, float, float]:
@@ -289,6 +296,180 @@ def _towards(ray: np.ndarray) -> np.ndarray:
 # ----------------------------------------------------------------------
 
 
+class Matcher:
+    """Compares renders of an object, of any rotation, place and size, to a picture of it.
+
+    A view is a (3, 3) rotation to the camera, (6,) parameters, and a depth. The
+    parameters are a small rotation vector added to it, the middle of the object in the
+    window around it (from 0 to 1), and the logarithm of its size there.
+
+    Args:
+        gaussians: The object, in a frame of its own.
+        frame: RGBA picture, its alpha the mask of the object.
+        camera: The camera of the picture.
+        hidden: (H, W) booleans, where something else may hide the object.
+    """
+
+    usual = np.array([0.3, 0.3, 0.3, 0.08, 0.08, 0.2])  # sizes of the parameters
+
+    def __init__(
+        self,
+        gaussians: Gaussians,
+        frame: Image.Image,
+        camera: Camera,
+        hidden: np.ndarray | None = None,
+    ):
+        self.gaussians, self.camera = gaussians, camera
+        self.middle, self.extent = _extent(gaussians)
+        self.solid = _solid(gaussians)
+        mask = np.asarray(frame.getchannel("A"))
+        self.box = _window(mask, OBJECT_MARGIN)
+        self.seen_size = self.box[2] / OBJECT_MARGIN
+        seen = np.ones(mask.shape, bool) if hidden is None else ~hidden
+        self._pictures = {
+            size: (
+                np.asarray(_crop(frame, self.box, size), float) / 255,
+                # Nothing is known outside of the picture either.
+                np.asarray(_crop(Image.fromarray(seen), self.box, size), float),
+            )
+            for size, _ in (COARSE, MEDIUM, FINE)
+        }
+
+    def scale(self, params: np.ndarray, depth: float) -> float:
+        """Size of the object in the scene, in units of its own frame."""
+        side = self.box[2] * depth / self.camera.intrinsics[0, 0]
+        return float(np.exp(params[5])) * side / self.extent
+
+    def center(self, params: np.ndarray) -> np.ndarray:
+        """(2,) pixels of the middle of the object."""
+        return np.array(self.box[:2]) + self.box[2] * params[3:5]
+
+    def starts(
+        self, rotations: np.ndarray, depth: float, scale: float | None = None
+    ) -> np.ndarray:
+        """(R, 6) parameters to start from: an object of the size of what is seen of it,
+        or of a known ``scale``."""
+        out = np.zeros((len(rotations), 6))
+        out[:, 3:5] = 0.5
+        if scale is not None:
+            out[:, 5] = np.log(scale / self.scale(out[0], depth))
+            return out
+        few = np.random.default_rng(0).permutation(len(self.solid))[:2000]
+        points = self.solid[few] - self.middle
+        across = np.ptp(np.einsum("rij,nj->rni", rotations[:, :2], points), axis=1)
+        side = self.box[2]
+        out[:, 5] = np.log(self.seen_size / side * self.extent / across.max(axis=1))
+        return out
+
+    def view(self, base: np.ndarray, params: np.ndarray, depth: float) -> np.ndarray:
+        """(4, 4) world-to-camera matrix of a render: rather than the object, its
+        distance is scaled, which looks the same."""
+        rotation = Rotation.from_rotvec(params[:3]).as_matrix() @ base
+        ray = np.linalg.solve(
+            self.camera.intrinsics, np.append(self.center(params), 1.0)
+        )
+        out = np.eye(4)
+        out[:3, :3] = rotation
+        out[:3, 3] = depth * ray / self.scale(params, depth) - rotation @ self.middle
+        return out
+
+    def matrix(self, base: np.ndarray, params: np.ndarray, depth: float) -> np.ndarray:
+        """(4, 4) similarity from the frame of the object to the scene."""
+        into_view = self.scale(params, depth) * self.view(base, params, depth)
+        into_view[3, 3] = 1
+        return np.linalg.inv(self.camera.viewmat) @ into_view
+
+    def compare(self, views: np.ndarray, level: tuple[int, float]) -> np.ndarray:
+        """(V, P) differences between renders at (V, 4, 4) views and the picture."""
+        size, blur = level
+        crop, seen = self._pictures[size]
+        alpha = crop[..., 3:]
+        target = crop[..., :3] * alpha
+        intrinsics = self.camera.cropped(self.box, size)
+        colors, alphas = _rasterized(self.gaussians, views, intrinsics, size)
+        out = []
+        for color, shown in zip(colors.cpu().numpy(), alphas.cpu().numpy()):
+            # The light is not quite the same: one gain per color.
+            weight = seen[..., None] * shown * alpha
+            gain = (weight * color * target).sum(axis=(0, 1))
+            gain = gain / np.maximum((weight * color**2).sum(axis=(0, 1)), 1e-9)
+            gain = np.clip(gain, 1 / MAX_GAIN, MAX_GAIN)
+            change = np.dstack([gain * color - target, 1.5 * (shown - alpha)])
+            change = change * seen[..., None]
+            out.append(gaussian_filter(change, (blur, blur, 0)).ravel() / size)
+        return np.array(out)
+
+    def refine(
+        self,
+        base: np.ndarray,
+        params: np.ndarray,
+        depth: float,
+        level: tuple[int, float],
+        steps: int,
+    ) -> tuple[float, np.ndarray, np.ndarray]:
+        """The closest view to the picture around one: its cost, its rotation, and its
+        parameters (without a rotation of their own)."""
+
+        def misfit(params: np.ndarray) -> np.ndarray:
+            return self.compare(self.view(base, params, depth)[None], level)[0]
+
+        def slopes(params: np.ndarray) -> np.ndarray:
+            offsets = 0.05 * np.diag(self.usual)
+            views = [
+                self.view(base, params + sign * offset, depth)
+                for offset in offsets
+                for sign in (1, -1)
+            ]
+            changes = self.compare(np.array(views), level)
+            return ((changes[::2] - changes[1::2]) / (0.1 * self.usual[:, None])).T
+
+        found = least_squares(
+            misfit, params, jac=slopes, x_scale=self.usual, max_nfev=steps
+        )
+        turn = Rotation.from_rotvec(found.x[:3]).as_matrix()
+        return 2 * found.cost, turn @ base, np.append(np.zeros(3), found.x[3:])
+
+    def search(
+        self,
+        depth: float,
+        scale: float | None = None,
+        count: int = REFINED,
+        others: Sequence[np.ndarray] = (),
+        seed: int = 0,
+    ) -> list[tuple[float, np.ndarray, np.ndarray]]:
+        """The rotations that match best, all of them tried, as ``refine`` gives them
+        (in ``MEDIUM`` detail), the best first, no two alike.
+
+        Args:
+            depth: Of the object, about.
+            scale: Of the object in the scene, when known.
+            count: Of the rotations refined.
+            others: More (3, 3) rotations to refine.
+            seed: Of the rotations tried.
+        """
+        rng = np.random.default_rng(seed)
+        rotations = Rotation.random(ROTATIONS, rng=rng).as_matrix()
+        starts = self.starts(rotations, depth, scale)
+        views = np.array([self.view(r, p, depth) for r, p in zip(rotations, starts)])
+        costs = (self.compare(views, COARSE) ** 2).sum(axis=1)
+        kept = _apart(np.argsort(costs), rotations, 12.0)[:count]
+        chosen = [*others, *rotations[kept]]
+        starts = self.starts(np.array(chosen), depth, scale)
+        found = [self.refine(r, p, depth, MEDIUM, 8) for r, p in zip(chosen, starts)]
+        found.sort(key=lambda x: x[0])
+        return [found[i] for i in _apart(range(len(found)), [f[1] for f in found], 8.0)]
+
+    def overlap(self, base: np.ndarray, params: np.ndarray, depth: float) -> float:
+        """Intersection over union of the outlines, where nothing hides the object."""
+        size, _ = FINE
+        intrinsics = self.camera.cropped(self.box, size)
+        shown = render(
+            self.gaussians, self.view(base, params, depth), intrinsics, size
+        )[1]
+        crop, seen = self._pictures[size]
+        return _overlap(shown > 127, crop[..., 3] > 0.5, seen > 0.5)
+
+
 def match_object(
     gaussians: Gaussians,
     frame: Image.Image,
@@ -315,140 +496,55 @@ def match_object(
     """
     mask = np.asarray(frame.getchannel("A"))
     hidden = np.zeros(mask.shape, bool) if hidden is None else hidden
-    middle, extent = _extent(gaussians)
-    box = _window(mask, 1.6)
-    left, top, side = box
+    matcher = Matcher(gaussians, frame, camera, hidden)
     near = _solid(others)
     depth = float(np.median(camera.project(near)[1]))
-    into_camera = np.linalg.inv(camera.intrinsics)
 
-    def scale(params: np.ndarray, depth: float) -> float:
-        return (
-            float(np.exp(params[5])) * side * depth / camera.intrinsics[0, 0] / extent
-        )
-
-    def view(params: np.ndarray, base: np.ndarray, depth: float) -> np.ndarray:
-        # A small rotation, the middle of the object in the window, and its size in it.
-        rotation = Rotation.from_rotvec(params[:3]).as_matrix() @ base
-        pixel = [left + side * params[3], top + side * params[4], 1.0]
-        # Rather than the object, its distance is scaled: it looks the same.
-        out = np.eye(4)
-        out[:3, :3] = rotation
-        out[:3, 3] = (
-            depth * (into_camera @ pixel) / scale(params, depth) - rotation @ middle
-        )
-        return out
-
-    pictures = {}
-    for pixels, _ in (COARSE, MEDIUM, FINE):
-        crop = np.asarray(_crop(frame, box, pixels), float) / 255
-        covered = _crop(Image.fromarray(hidden), box, pixels)
-        pictures[pixels] = crop, 1 - np.asarray(covered, float)
-
-    def compare(views: np.ndarray, level: tuple[int, float]) -> np.ndarray:
-        """(V, P) differences between renders and the picture."""
-        pixels, blur = level
-        crop, seen = pictures[pixels]
-        alpha = crop[..., 3:]
-        target = crop[..., :3] * alpha
-        intrinsics = camera.cropped(box, pixels)
-        colors, alphas = _rasterized(gaussians, views, intrinsics, pixels)
-        out = []
-        for color, shown in zip(colors.cpu().numpy(), alphas.cpu().numpy()):
-            # The light is not quite the same: one gain per color.
-            weight = seen[..., None] * shown * alpha
-            gain = (weight * color * target).sum(axis=(0, 1))
-            gain = gain / np.maximum((weight * color**2).sum(axis=(0, 1)), 1e-9)
-            gain = np.clip(gain, 1 / MAX_GAIN, MAX_GAIN)
-            change = np.dstack([gain * color - target, 1.5 * (shown - alpha)])
-            change = change * seen[..., None]
-            out.append(gaussian_filter(change, (blur, blur, 0)).ravel() / pixels)
-        return np.array(out)
-
-    usual = np.array([0.3, 0.3, 0.3, 0.08, 0.08, 0.2])
-
-    def refine(
-        base: np.ndarray,
-        params: np.ndarray,
-        depth: float,
-        level: tuple[int, float],
-        steps: int,
-    ) -> tuple[float, np.ndarray, np.ndarray]:
-        """Cost, rotation and parameters (their own rotation back to none)."""
-
-        def misfit(params: np.ndarray) -> np.ndarray:
-            return compare(view(params, base, depth)[None], level)[0]
-
-        def slopes(params: np.ndarray) -> np.ndarray:
-            offsets = 0.05 * np.diag(usual)
-            views = [
-                view(params + s * o, base, depth) for o in offsets for s in (1, -1)
-            ]
-            changes = compare(np.array(views), level)
-            return ((changes[::2] - changes[1::2]) / (0.1 * usual[:, None])).T
-
-        found = least_squares(misfit, params, jac=slopes, x_scale=usual, max_nfev=steps)
-        turn = Rotation.from_rotvec(found.x[:3]).as_matrix()
-        return 2 * found.cost, turn @ base, np.append(np.zeros(3), found.x[3:])
-
-    # 1. Rotations all around, each of about the size of what is seen of the object.
-    rotations = Rotation.random(ROTATIONS, rng=np.random.default_rng(seed)).as_matrix()
-    solid = _solid(gaussians) - middle
-    solid = solid[np.random.default_rng(seed).permutation(len(solid))[:2000]]
-    across = np.ptp(np.einsum("rij,nj->rni", rotations[:, :2], solid), axis=1)
-    seen_size = side / 1.6
-    starts = np.zeros((ROTATIONS, 6))
-    starts[:, 3:5] = 0.5
-    starts[:, 5] = np.log(seen_size / side * extent / across.max(axis=1))
-    views = np.array([view(p, r, depth) for p, r in zip(starts, rotations)])
-    costs = (compare(views, COARSE) ** 2).sum(axis=1)
-    order = np.argsort(costs)
-
-    # 2. The best ones refined, then the best of these in more detail.
-    kept = _apart(order, rotations, 12.0)[:REFINED]
-    found = [refine(rotations[i], starts[i], depth, MEDIUM, 8) for i in kept]
-    found.sort(key=lambda x: x[0])
-    found = [found[i] for i in _apart(range(len(found)), [f[1] for f in found], 8.0)]
-    found = [refine(r, p, depth, FINE, 12) for _, r, p in found[:FINISHED]]
+    # 1. The rotation, among all; the best ones again in more detail.
+    found = [
+        matcher.refine(rotation, params, depth, FINE, 12)
+        for _, rotation, params in matcher.search(depth, seed=seed)[:FINISHED]
+    ]
     found.sort(key=lambda x: x[0])
     cost, rotation, params = found[0]
 
-    # 3. The depth, then the rest once more: it changes the perspective a little.
-    def placed() -> np.ndarray:
-        into_view = scale(params, depth) * view(params, rotation, depth)
-        into_view[3, 3] = 1
-        return np.linalg.inv(camera.viewmat) @ into_view
-
-    gap, solid = None, _solid(gaussians)
-    length = _length(solid)
+    # 2. The depth, then the rest once more: it changes the perspective a little.
+    length = _length(matcher.solid)
     for _ in range(2):
         around = None
         if size is not None:
-            around = size / (scale(params, depth) * length)
+            around = size / (matcher.scale(params, depth) * length)
         factor, gap = _touching(
-            solid, placed(), camera, near, mask > 127, hidden, box, around
+            matcher.solid,
+            matcher.matrix(rotation, params, depth),
+            camera,
+            near,
+            mask > 127,
+            hidden,
+            matcher.box,
+            around,
         )
         if around is not None and gap > NO_CONTACT:
             factor = around
         depth *= factor
-        cost, rotation, params = refine(rotation, params, depth, FINE, 6)
+        cost, rotation, params = matcher.refine(rotation, params, depth, FINE, 6)
     if gap > NO_CONTACT and size is None:
         logger.warning(
             f"the object touches nothing (gap: {gap:.1f} times its size): its depth is "
             "a guess, give its size"
         )
-    matrix, viewmat = placed(), view(params, rotation, depth)
-    shown = render(gaussians, viewmat, camera.cropped(box, FINE[0]), FINE[0])[1] > 127
-    crop, seen = pictures[FINE[0]]
-    overlap = _overlap(shown, crop[..., 3] > 0.5, seen > 0.5)
-
     back = camera.viewmat[:3, :3].T
     rivals = [
         back @ r
         for c, r, _ in found[1:]
         if c < RIVAL_COST * cost and _angle(r, rotation) > RIVAL_ANGLE
     ]
-    return Placement(matrix, overlap, gap, rivals)
+    return Placement(
+        matcher.matrix(rotation, params, depth),
+        matcher.overlap(rotation, params, depth),
+        gap,
+        rivals,
+    )
 
 
 def _angle(a: np.ndarray, b: np.ndarray) -> float:

@@ -102,6 +102,35 @@ To animate a splat with a better likeness than one made from a single picture, s
 > **Tip:** on a GPU with less memory, add `--low_vram` (`low_vram=True` in Python): same
 > results, slower.
 
+### A character and what it throws
+
+ActionMeshV2 moves one asset. For objects that separate, such as a ball that leaves the hand,
+give one splat for the character and one for each rigid object, with their masks in the video
+(one image per frame, white where it is seen, e.g. from
+[SAM 2](https://github.com/facebookresearch/sam2)):
+
+```bash
+python inference/scene_to_4d.py --input video.mp4 \
+  --asset character.ply --masks masks/character \
+  --object football.ply masks/football --fov 60 --output output/throw
+```
+
+The character is posed as the first frame; the object can have any orientation, place and size.
+
+- **First frame.** The camera is found from the character, then the object by matching renders of
+  it to its picture. How far it is comes from what it touches: it must be held, or lie on
+  something of the character. If not, add its longest dimension after its masks, in units of the
+  character's splat; the depth is then less precise.
+- **Then.** ActionMeshV2 moves the character. The object goes with what holds it, up to the frame
+  where a parabola and a steady spin explain the video better. A second catch is not looked for.
+- **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
+  video; an error of 10 degrees changes little around the character, more far from it.
+- The camera must not move, and the object must be seen in the first frame.
+
+The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
+nodes each), and `scene.json`: the camera, the place of each object at every frame, and the last
+frame at which it is held.
+
 ### Python
 
 ```python

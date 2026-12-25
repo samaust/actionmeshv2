@@ -1,0 +1,534 @@
+"""Follows a rigid object through a video, beside a character that holds or throws it.
+
+ActionMeshV2 moves one asset, which it sees in a crop of 16 x 16 patches: a ball that
+flies across the picture is about one of them. Here the object gets a motion of its own,
+found from the pictures with ``matching.Matcher``:
+
+1. at every frame, the rotations of the object that match its picture, and where it is
+   in it. How far it is comes from its size in the picture, which is not precise;
+2. held, the object goes with what touches it in the first frame; once free, it follows
+   a parabola. The frame between the two is the one that explains the pictures best;
+3. among the rotations of every frame, those that turn the most steadily are kept: many
+   objects look the same from several sides (a football, end to end).
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+from actionmeshv2.representations.gaussians.gaussians import Gaussians
+from actionmeshv2.representations.gaussians.matching import Camera, Matcher
+from PIL import Image
+from scipy.optimize import least_squares
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+logger = logging.getLogger("actionmeshv2")
+
+MIN_SEEN = 0.25  # of the object, for a frame to tell where it is
+SEARCHED, KEPT = 10, 8  # rotations refined, and kept, at every frame
+# What touches the object: closer than this (in lengths of it); size and number of the
+# patches that may hold it
+NEAR, FEWEST, PATCHES = 0.12, 60, 8
+# Errors expected, in lengths of the object: of its place in the picture, held (that of
+# the character's motion) and free; and of its size there (as a share of it).
+HELD_ERROR, FREE_ERROR, SIZE_ERROR = 0.3, 0.05, 0.02
+JOIN_ERROR = 0.1  # between the place where it is released and the parabola
+OUTLIER = 6.0  # errors past which a frame counts no more
+# Degrees per frame by which the turn may change from one frame to the next, and turn
+# from which slower ones are preferred
+HELD_TURN, FREE_TURN, FAST = 25.0, 15.0, 120.0
+RELEASE_TURN = 60.0  # the same when it is released
+SPIN_ERROR = 10.0  # of the rotation of a frame
+STEADY, UNSTEADY = 5, 20.0  # frames needed to fit a spin, and degrees off to refuse it
+SLIP = 30.0  # degrees by which an object may turn in a hand
+
+
+@dataclass
+class Track:
+    """The motion of a rigid object.
+
+    Attributes:
+        matrices: (T, 4, 4) similarities from the frame of the asset to the scene.
+        released: The last frame at which it is held; -1 if it never is, the last frame
+            of the video if it always is.
+        seen: (T,) booleans: the frames whose picture was used.
+        gravity: Fall of the parabola, in units of the scene per frame squared.
+    """
+
+    matrices: np.ndarray
+    released: int
+    seen: np.ndarray
+    gravity: float
+
+
+@dataclass
+class _Sight:
+    """What the picture of a frame tells: ``count`` rotations to the camera, their
+    costs, the pixels of the middle of the object, and its depth, for each. And the
+    share of the object that is seen, about."""
+
+    costs: np.ndarray
+    rotations: np.ndarray
+    centers: np.ndarray
+    depths: np.ndarray
+    share: float
+
+
+def track_object(
+    gaussians: Gaussians,
+    matrix: np.ndarray,
+    frames: list[Image.Image],
+    camera: Camera,
+    others: list[Gaussians],
+    hidden: list[np.ndarray],
+) -> Track:
+    """The motion of a rigid object from its place in the first frame.
+
+    Args:
+        gaussians: The object, in a frame of its own.
+        matrix: (4, 4) similarity to the scene, at the first frame (``match_object``).
+        frames: (T,) RGBA pictures, their alphas the masks of the object, empty where it
+            is not seen.
+        camera: The camera, which does not move.
+        others: (T,) the Gaussians it is held by, at every frame (the same ones, in the
+            same order), in the scene.
+        hidden: (T,) (H, W) booleans, where they may hide the object.
+    """
+    scale = float(np.linalg.norm(matrix[:3, 0]))
+    first = matrix[:3, :3] / scale
+    solid = gaussians.positions[gaussians.opacities >= 0.1].double().cpu().numpy()
+    low, high = np.quantile(solid, [0.002, 0.998], axis=0)
+    middle = (low + high) / 2
+    points = solid @ matrix[:3, :3].T + matrix[:3, 3]
+    start = matrix[:3, :3] @ middle + matrix[:3, 3]
+    length = 2 * float(np.quantile(np.linalg.norm(points - start, axis=1), 0.998))
+
+    holds = _holds(points, start, length, others)
+    sights = _look(gaussians, scale, first, start, frames, camera, hidden, length)
+    released, hold, path, gravity = _release(sights, holds, camera, length)
+    centers = path.copy()
+    held = np.arange(len(frames)) <= released
+    centers[held] = _as_seen(holds[hold].centers, sights, camera, held)[held]
+    rotations = _rotations(sights, first, holds[hold].turns, released, camera)
+
+    matrices = np.tile(np.eye(4), (len(frames), 1, 1))
+    matrices[:, :3, :3] = scale * rotations
+    matrices[:, :3, 3] = centers - scale * np.einsum("tij,j->ti", rotations, middle)
+    matrices[0] = matrix
+    seen = np.array([sight is not None for sight in sights])
+    logger.info(
+        f"Object: seen in {seen.sum()} of {len(frames)} frames, "
+        + (
+            "held all along"
+            if released == len(frames) - 1
+            else "never held" if released < 0 else f"released after frame {released}"
+        )
+    )
+    return Track(matrices, released, seen, gravity)
+
+
+# ----------------------------------------------------------------------
+# What holds it, what is seen of it
+# ----------------------------------------------------------------------
+
+
+@dataclass
+class _Hold:
+    """Where the object would be, if it went with a patch of the others: (T, 3) its
+    middle, and (T, 3, 3) its rotations from the first frame."""
+
+    centers: np.ndarray
+    turns: np.ndarray
+
+
+def _holds(
+    points: np.ndarray, start: np.ndarray, length: float, others: list[Gaussians]
+) -> list[_Hold]:
+    """What may hold the object: patches of the others that touch it (both hands may, and
+    only one throw it), each about as stiff as it goes.
+
+    Args:
+        points: (N, 3) the Gaussians of the object in the scene, in the first frame.
+        start: (3,) its middle.
+        length: Its longest dimension.
+    """
+    keep = (others[0].opacities >= 0.1).cpu()
+    near = others[0].positions.cpu()[keep].double().numpy()
+    distances = cKDTree(points).query(near, distance_upper_bound=length)[0]
+    touching = np.flatnonzero(distances < NEAR * length)
+    if len(touching) < FEWEST:
+        touching = np.argsort(distances)[:FEWEST]
+    paths = np.stack(
+        [x.positions.cpu()[keep][touching].double().numpy() for x in others]
+    )
+
+    # Seeds far from each other, over all frames; around each, what stays close to it.
+    seeds, far = [0], np.full(len(touching), np.inf)
+    distance = np.empty((0, len(touching)))
+    while len(seeds) < PATCHES:
+        gap = np.linalg.norm(paths - paths[:, seeds[-1]][:, None], axis=2)
+        distance = np.concatenate([distance, gap.max(axis=0)[None]])
+        far = np.minimum(far, distance[-1])
+        if far.max() < 0.1 * length:
+            break
+        seeds.append(int(far.argmax()))
+    out = []
+    for row in distance:
+        patch = np.argsort(row)[:FEWEST]
+        turns, moves = _rigid(paths[0, patch], paths[:, patch])
+        out.append(_Hold(np.einsum("tij,j->ti", turns, start) + moves, turns))
+    return out
+
+
+def _rigid(rest: np.ndarray, moved: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(T, 3, 3) rotations R and (T, 3) shifts p bringing (N, 3) points closest to
+    (T, N, 3) ones: x -> R x + p."""
+    a, b = rest.mean(axis=0), moved.mean(axis=1)
+    u, _, vt = np.linalg.svd(
+        np.einsum("tni,nj->tij", moved - b[:, None], rest - a), full_matrices=True
+    )
+    u[:, :, 2] *= np.linalg.det(u @ vt)[:, None]
+    turns = u @ vt
+    return turns, b - turns @ a
+
+
+def _look(
+    gaussians: Gaussians,
+    scale: float,
+    first: np.ndarray,
+    start: np.ndarray,
+    frames: list[Image.Image],
+    camera: Camera,
+    hidden: list[np.ndarray],
+    length: float,
+) -> list[_Sight | None]:
+    """What each picture tells of the object, None where too little of it is seen."""
+    axes = camera.viewmat[:3, :3]
+    pixels, depths = camera.project(start[None])
+    depth, before = float(depths[0]), [axes @ first]
+    sights: list[_Sight | None] = [
+        _Sight(np.zeros(1), before[0][None], pixels, depths, 1.0)  # known
+    ]
+    for t in range(1, len(frames)):
+        mask = np.asarray(frames[t].getchannel("A")) > 127
+        size = camera.intrinsics[0, 0] * length / depth
+        share = float(mask.sum()) / (0.45 * size**2)
+        if share < MIN_SEEN:
+            sights.append(None)
+            continue
+        matcher = Matcher(gaussians, frames[t], camera, hidden[t])
+        found = matcher.search(depth, scale, SEARCHED, before)[:KEPT]
+        costs = np.array([cost for cost, _, _ in found])
+        rotations = np.array([rotation for _, rotation, _ in found])
+        centers = np.array([matcher.center(params) for _, _, params in found])
+        scales = np.array([matcher.scale(params, depth) for _, _, params in found])
+        found_depths = depth * scale / scales
+        sights.append(_Sight(costs, rotations, centers, found_depths, share))
+        depth = float(np.clip(sights[-1].depths[0], 0.8 * depth, 1.25 * depth))
+        before = list(rotations[:3])
+    return sights
+
+
+# ----------------------------------------------------------------------
+# Held, then free
+# ----------------------------------------------------------------------
+
+
+def _release(
+    sights: list[_Sight | None], holds: list[_Hold], camera: Camera, length: float
+) -> tuple[int, int, np.ndarray, float]:
+    """The last frame at which the object is held, by which patch, the (T, 3) places
+    of its parabola (at every frame, also before), and its gravity: what is the most
+    likely, from where the object is seen."""
+    seen = np.array([t for t, sight in enumerate(sights) if sight is not None])
+    pixels = np.array([sights[t].centers[0] for t in seen])
+    depths = np.array([sights[t].depths[0] for t in seen])
+    frames = len(sights)
+
+    # Little of the object, little precision.
+    shares = np.array([min(sights[t].share, 1.0) for t in seen]).clip(MIN_SEEN)
+
+    def errors(
+        places: np.ndarray, which: np.ndarray, error: float, bias: float = 0.0
+    ) -> np.ndarray:
+        """(F, 3) errors at seen frames, in the ones expected. The asset may not be quite
+        of the size of the object: its depth is off by the same factor everywhere."""
+        shown, far = camera.project(places)
+        size = camera.intrinsics[0, 0] * length / far
+        across = (shown - pixels[which]) / (error * size)[:, None]
+        away = np.log(depths[which] / np.maximum(far, 1e-3 * depths[which]))
+        away = (away - bias) / SIZE_ERROR
+        return np.column_stack([across, away]) * shares[which, None]
+
+    def unlikely(values: np.ndarray, error: float) -> np.ndarray:
+        """Minus twice the logarithms of the likelihoods, frame by frame."""
+        squares = np.minimum((values**2).sum(axis=1), OUTLIER**2)
+        return squares + 4 * np.log(error)
+
+    best = (np.inf, frames - 1, 0, np.zeros((frames, 3)), 0.0)
+    for number, hold in enumerate(holds):
+        all_seen = np.arange(len(seen))
+        far = camera.project(hold.centers[seen])[1]
+        ratios = np.log(depths / far)
+        biases = [0.0]
+        for count in range(2, len(seen) + 1):
+            known = count - 1  # but the first frame, which is not measured
+            biases.append(known / (known + 2) * float(np.median(ratios[1:count])))
+        sure = unlikely(
+            errors(hold.centers[seen], all_seen, HELD_ERROR, biases[-1]), HELD_ERROR
+        )
+        before = np.concatenate([[0], np.cumsum(sure)])
+        if before[-1] < best[0]:
+            best = (before[-1], frames - 1, number, hold.centers, 0.0)
+        for count in range(1, len(seen) - 2):
+            last = int(seen[count]) - 1  # held up to there
+            free = np.arange(count, len(seen))
+            times = seen[free] - last
+            join, bias = hold.centers[last], biases[count - 1]
+
+            def path(params: np.ndarray, times: np.ndarray) -> np.ndarray:
+                place, speed, fall = params[:3], params[3:6], params[6]
+                times = times[:, None].astype(float)
+                out = join + length * (place + speed * times)
+                out[:, 1] -= (length * fall * times**2 / 2)[:, 0]
+                return out
+
+            def misfit(params: np.ndarray) -> np.ndarray:
+                found = errors(path(params, times), free, FREE_ERROR, bias)
+                return np.append(found, [*(params[:3] / JOIN_ERROR), 0.5 * params[6]])
+
+            guess = np.zeros(7)
+            found = least_squares(
+                misfit,
+                guess,
+                loss="soft_l1",
+                f_scale=2.0,
+                bounds=([-np.inf] * 6 + [0], np.inf),
+                x_scale=[1, 1, 1, 1, 1, 1, 0.1],
+                max_nfev=30,
+            )
+            values = errors(path(found.x, times), free, FREE_ERROR, bias)
+            cost = before[count] + unlikely(values, FREE_ERROR).sum()
+            cost += ((found.x[:3] / JOIN_ERROR) ** 2).sum()
+            if cost < best[0]:
+                places = path(found.x, np.arange(frames) - last)
+                best = (cost, last, number, places, float(length * found.x[6]))
+    return best[1], best[2], best[3], best[4]
+
+
+def _as_seen(
+    places: np.ndarray, sights: list[_Sight | None], camera: Camera, held: np.ndarray
+) -> np.ndarray:
+    """(T, 3) places at the depth of the given ones, moved to where the pictures show the
+    object; by as much as in the frames around where they do not."""
+    shown, depths = camera.project(places)
+    known = np.array([s is not None and s.share > 0.5 for s in sights]) & held
+    times = np.arange(len(sights))
+    shifts = np.zeros((len(sights), 2))
+    for t in np.flatnonzero(known):
+        shifts[t] = sights[t].centers[0] - shown[t]
+    for column in shifts.T:
+        column[:] = np.interp(times, times[known], column[known])
+    rays = np.column_stack([shown + shifts, np.ones(len(shown))])
+    rays = np.linalg.solve(camera.intrinsics, rays.T).T
+    into_scene = np.linalg.inv(camera.viewmat)
+    return (depths[:, None] * rays) @ into_scene[:3, :3].T + into_scene[:3, 3]
+
+
+# ----------------------------------------------------------------------
+# Rotations
+# ----------------------------------------------------------------------
+
+
+def _rotations(
+    sights: list[_Sight | None],
+    first: np.ndarray,
+    turns: np.ndarray,
+    released: int,
+    camera: Camera,
+) -> np.ndarray:
+    """(T, 3, 3) rotations of the object in the scene: of those that match each picture,
+    the ones that make it turn the most steadily; with what holds it, or steadily, where
+    it is not seen.
+
+    Args:
+        first: (3, 3) its rotation at the first frame.
+        turns: (T, 3, 3) rotations from it of what holds the object.
+    """
+    axes = camera.viewmat[:3, :3]
+    seen = [t for t, sight in enumerate(sights) if sight is not None]
+    choices = [axes.T @ sights[t].rotations for t in seen]
+    noise = np.median([sights[t].costs[0] for t in seen[1:]] or [1.0])
+    losses = [
+        min(sights[t].share, 1.0)
+        * (sights[t].costs - sights[t].costs.min())
+        / (0.15 * noise)
+        for t in seen
+    ]
+    # Held, it turns about as what holds it: one more choice, and a reason to choose.
+    for k, t in enumerate(seen):
+        if 0 < t <= released:
+            grip = turns[t] @ first
+            shown = min(sights[t].share, 1.0)
+            choices[k] = np.concatenate([choices[k], grip[None]])
+            losses[k] = np.append(losses[k], 2 * shown)
+            slips = Rotation.from_matrix(choices[k] @ grip.T).magnitude()
+            slips = np.minimum((np.degrees(slips) / SLIP) ** 2, OUTLIER)
+            losses[k] += (1.2 - shown) * slips  # mostly when little of it is seen
+
+    # The best sequence, over the pairs of successive choices (Viterbi).
+    def rates(k: int) -> np.ndarray:
+        """(A, B, 3) degrees per frame from the choices of a seen frame to the next."""
+        a, b = choices[k], choices[k + 1]
+        between = Rotation.from_matrix(
+            np.einsum("bij,akj->abik", b, a).reshape(-1, 3, 3)
+        )
+        out = np.degrees(between.as_rotvec()).reshape(len(a), len(b), 3)
+        return out / (seen[k + 1] - seen[k])
+
+    picked = [0] * len(seen)
+    if len(seen) > 1:
+        rate = rates(0)
+        speed = (np.linalg.norm(rate, axis=2) / FAST) ** 2
+        total, steps = losses[0][:, None] + losses[1][None] + speed, []
+        for k in range(1, len(seen) - 1):
+            following = rates(k)
+            error = HELD_TURN
+            if seen[k + 1] > released:  # a throw makes it spin at once
+                error = FREE_TURN if seen[k - 1] >= released else RELEASE_TURN
+            change = rate[:, :, None] - following[None]  # (A, B, C, 3)
+            cost = np.minimum((change**2).sum(axis=3) / error**2, OUTLIER**2)
+            cost = cost + total[:, :, None]
+            steps.append(cost.argmin(axis=0))
+            speed = (np.linalg.norm(following, axis=2) / FAST) ** 2
+            total, rate = cost.min(axis=0) + losses[k + 1][None] + speed, following
+        a, b = np.unravel_index(total.argmin(), total.shape)
+        picked[-2:] = [int(a), int(b)]
+        for k in range(len(steps) - 1, -1, -1):
+            picked[k] = int(steps[k][picked[k + 1], picked[k + 2]])
+
+    known = {t: choices[k][picked[k]] for k, t in enumerate(seen)}
+    free = [k for k, t in enumerate(seen) if t > released]
+    spin = None
+    if len(free) >= STEADY:
+        times = np.array([seen[k] for k in free])
+        spin = _spin(times, [choices[k] for k in free], [losses[k] for k in free])
+    out = np.empty((len(sights), 3, 3))
+    for t in range(len(sights)):
+        if spin is not None and t > released:
+            out[t] = spin(np.array([t]))[0]
+        elif t in known:
+            out[t] = known[t]
+        if t in known or (spin is not None and t > released):
+            continue
+        before = max(s for s in seen if s < t)
+        after = min((s for s in seen if s > t), default=None)
+        if t <= released:
+            # With what holds it, corrected as in the frames around.
+            fixes = [known[before] @ (turns[before] @ first).T]
+            share = 0.0
+            if after is not None and after <= released:
+                fixes.append(known[after] @ (turns[after] @ first).T)
+                share = (t - before) / (after - before)
+            fix = _between(fixes[0], fixes[-1], share)
+            out[t] = fix @ turns[t] @ first
+        elif after is not None:
+            out[t] = _between(
+                known[before], known[after], (t - before) / (after - before)
+            )
+        else:
+            step = out[before] @ out[before - 1].T
+            out[t] = step @ out[t - 1]
+    return out
+
+
+def _spin(
+    times: np.ndarray, choices: list[np.ndarray], losses: list[np.ndarray]
+) -> Callable[[np.ndarray], np.ndarray] | None:
+    """The rotations of a free object, as a function of the frames: a spin that changes
+    slowly (the nose of a ball follows its path), the one that explains (F,) frames best.
+    None if it does not explain most of them.
+
+    Args:
+        times: (F,) frames, in order.
+        choices: (F,) the rotations that match their pictures, (C, 3, 3) each.
+        losses: (F,) how much less than the best one each of them does, (C,).
+    """
+
+    def cost(gaps: np.ndarray, k: int) -> np.ndarray:
+        """(...) losses of a frame from (..., C) angles to its choices."""
+        away = np.minimum((np.degrees(gaps) / SPIN_ERROR) ** 2, OUTLIER)
+        return (away + np.minimum(losses[k], OUTLIER) / 2).min(axis=-1)
+
+    # Every pair of choices of successive frames may be the spin: how well does it
+    # explain the others, if it is steady?
+    rates, starts = [], []
+    for k in range(len(times) - 1):
+        a, b = choices[k], choices[k + 1]
+        between = np.einsum("bij,akj->abik", b, a).reshape(-1, 3, 3)
+        rate = Rotation.from_matrix(between).as_rotvec() / (times[k + 1] - times[k])
+        begin = Rotation.from_matrix(np.repeat(a, len(b), axis=0))
+        rates.append(rate)
+        back = Rotation.from_rotvec(rate * (times[0] - times[k]))
+        starts.append((back * begin).as_matrix())
+    rate, start = np.concatenate(rates), np.concatenate(starts)
+    total = len(times) * 0.5 * (np.degrees(np.linalg.norm(rate, axis=1)) / FAST) ** 2
+    for k, t in enumerate(times):
+        turned = Rotation.from_rotvec(rate * (t - times[0])).as_matrix() @ start
+        traces = np.einsum("hij,cij->hc", turned, choices[k])
+        total += cost(np.arccos(np.clip((traces - 1) / 2, -1, 1)), k)
+
+    def rotations(params: np.ndarray, at: np.ndarray) -> Rotation:
+        # Frame after frame, from the first one.
+        frames = np.arange(times[0], max(at.max(), times[-1]))
+        shift = (frames + 0.5 - times.mean()) / (times[-1] - times[0])
+        moves = Rotation.from_rotvec(params[3:6] + params[6:] * shift[:, None])
+        path = [Rotation.from_rotvec(params[:3])]
+        for move in moves:
+            path.append(move * path[-1])
+        return Rotation.concatenate([path[int(t - times[0])] for t in at])
+
+    def gaps(params: np.ndarray) -> list[np.ndarray]:
+        """(F,) rotation vectors to the choices of each frame, (C, 3)."""
+        path = rotations(params, times)
+        return [
+            (Rotation.from_matrix(options) * turn.inv()).as_rotvec()
+            for options, turn in zip(choices, path, strict=True)
+        ]
+
+    def misfit(params: np.ndarray) -> np.ndarray:
+        out = []
+        for k, gap in enumerate(gaps(params)):
+            angles = np.linalg.norm(gap, axis=1)
+            out.append(gap[(np.degrees(angles) / SPIN_ERROR + losses[k] / 4).argmin()])
+        return np.append(np.array(out), 0.2 * params[6:])
+
+    best = (np.inf, np.zeros(9))
+    for i in np.argsort(total)[:: max(len(total) // 200, 1)][:12]:
+        begin = Rotation.from_matrix(start[i]).as_rotvec()
+        params = least_squares(
+            misfit,
+            np.concatenate([begin, rate[i], np.zeros(3)]),
+            loss="soft_l1",
+            f_scale=np.radians(SPIN_ERROR),
+            max_nfev=25,
+        ).x
+        angles = [np.linalg.norm(gap, axis=1) for gap in gaps(params)]
+        value = sum(cost(a, k) for k, a in enumerate(angles))
+        value += (
+            len(times) * 0.5 * (np.degrees(np.linalg.norm(params[3:6])) / FAST) ** 2
+        )
+        if value < best[0]:
+            best = (value, params)
+    closest = [np.linalg.norm(gap, axis=1).min() for gap in gaps(best[1])]
+    if np.degrees(np.median(closest)) > UNSTEADY:
+        return None
+    return lambda at: rotations(best[1], at).as_matrix()
+
+
+def _between(a: np.ndarray, b: np.ndarray, share: float) -> np.ndarray:
+    """The (3, 3) rotation a ``share`` of the way from one to another."""
+    turn = Rotation.from_matrix(b @ a.T).as_rotvec()
+    return Rotation.from_rotvec(share * turn).as_matrix() @ a

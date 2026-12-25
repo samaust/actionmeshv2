@@ -1,0 +1,248 @@
+"""Animates several assets from one video: a main one, and rigid objects that it holds,
+throws, or that move beside it.
+
+ActionMeshV2 moves one asset. Here it moves the main one alone, the others masked out of
+its frames. Each object is then put into the scene by its picture in the first frame
+(``matching``), and followed through the video (``tracking``). Everything is in the frame
+of the main asset: Y-up, seen from the front (+Z) in the first frame.
+"""
+
+import json
+import logging
+import os
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from actionmeshv2.nodes import select_nodes
+from actionmeshv2.pipeline import ActionMeshV2
+from actionmeshv2.representations.gaussians.gaussians import (
+    Gaussians,
+    load_ply,
+    save_ply,
+)
+from actionmeshv2.representations.gaussians.matching import (
+    Camera,
+    match_camera,
+    match_object,
+)
+from actionmeshv2.representations.gaussians.representation import GaussiansAnimation
+from actionmeshv2.representations.gaussians.tracking import Track, track_object
+from actionmeshv2.video import on_white, preprocess_frames
+from PIL import Image
+
+logger: logging.Logger = logging.getLogger("actionmeshv2")
+
+MIN_MATCH = 0.8  # overlap of the outlines below which a match is doubtful
+
+
+@dataclass
+class SceneObject:
+    """A rigid object of a scene.
+
+    Attributes:
+        name: Of its files.
+        gaussians: The object, in a frame of its own: any orientation, place and size.
+        masks: (T,) (H, W) booleans, where the video shows it.
+        size: Its longest dimension, in units of the main asset, when known: needed if
+            it touches nothing in the first frame.
+    """
+
+    name: str
+    gaussians: Gaussians
+    masks: list[np.ndarray]
+    size: float | None = None
+
+
+@dataclass
+class Scene:
+    """Result of ``animate_scene``.
+
+    Attributes:
+        name: Of the main asset.
+        main: Its animation.
+        objects: The rigid objects.
+        tracks: The motion of each.
+        camera: The camera of the video.
+        size: Width and height of its pictures.
+    """
+
+    name: str
+    main: GaussiansAnimation
+    objects: list[SceneObject]
+    tracks: list[Track]
+    camera: Camera
+    size: tuple[int, int]
+
+    def frame(self, t: int) -> Gaussians:
+        """All the Gaussians of a frame, the main asset first."""
+        parts = [self.main.frames[t]]
+        for item, track in zip(self.objects, self.tracks, strict=True):
+            parts.append(_moved(item.gaussians, track.matrices[t]))
+        return _joined(parts)
+
+    def save(self, output_dir: str) -> None:
+        """Write ``scene/frame_###.ply`` (everything), a folder for the main asset (see
+        ``GaussiansAnimation.save``) and one for each object (``asset.ply`` and
+        ``nodes.npz``, as those of an animation), and ``scene.json``: the camera, and
+        the place of each object at every frame."""
+        os.makedirs(os.path.join(output_dir, "scene"), exist_ok=True)
+        for t in range(len(self.main.frames)):
+            path = os.path.join(output_dir, "scene", f"frame_{t:03d}.ply")
+            save_ply(self.frame(t), path)
+        self.main.save(os.path.join(output_dir, self.name))
+        report = {
+            "width": self.size[0],
+            "height": self.size[1],
+            "world_to_camera": self.camera.viewmat.tolist(),
+            "intrinsics": self.camera.intrinsics.tolist(),
+            "main": self.name,
+            "objects": {},
+        }
+        for item, track in zip(self.objects, self.tracks, strict=True):
+            folder = os.path.join(output_dir, item.name)
+            os.makedirs(folder, exist_ok=True)
+            save_ply(item.gaussians, os.path.join(folder, "asset.ply"))
+            indices, positions, rotations = nodes_of(item.gaussians, track.matrices)
+            np.savez(
+                os.path.join(folder, "nodes.npz"),
+                positions=positions,
+                rotations=rotations,
+                indices=indices,
+            )
+            report["objects"][item.name] = {
+                "last_frame_held": track.released,
+                "seen": track.seen.tolist(),
+                "asset_to_scene": track.matrices.tolist(),
+            }
+        with open(os.path.join(output_dir, "scene.json"), "w") as file:
+            json.dump(report, file)
+
+
+def nodes_of(
+    gaussians: Gaussians, matrices: np.ndarray, count: int = 128
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The motion of a rigid object as nodes, like those of ActionMeshV2: (K,) Gaussians
+    that carry them, their (T, K, 3) positions in the scene, and their (T, K, 3, 3)
+    rotations from the first frame."""
+    solid = (gaussians.opacities >= 0.1).nonzero()[:, 0]
+    points = gaussians.positions[solid].float()
+    chosen = solid[select_nodes(points, min(count, len(points)), 20_480, 0)]
+    rest = gaussians.positions[chosen].double().cpu().numpy()
+    positions = np.einsum("tij,kj->tki", matrices[:, :3, :3], rest)
+    positions += matrices[:, None, :3, 3]
+    turns = matrices[:, :3, :3] / np.linalg.norm(matrices[0, :3, 0])
+    turns = turns @ turns[0].T
+    rotations = np.repeat(turns[:, None], len(rest), axis=1)
+    return (
+        chosen.cpu().numpy(),
+        positions.astype(np.float32),
+        rotations.astype(np.float32),
+    )
+
+
+def animate_scene(
+    amv2: ActionMeshV2,
+    frames: list[Image.Image],
+    asset: str,
+    masks: list[np.ndarray],
+    objects: list[SceneObject],
+    fov: float,
+) -> Scene:
+    """Animate an asset, and rigid objects beside it, to follow a video of all of them,
+    by a camera that does not move.
+
+    Args:
+        amv2: The pipeline, for 3D Gaussians that are skinned (``GaussiansConfig.skin``).
+        frames: (T,) the whole pictures of the video.
+        asset: PLY file of the main asset, posed as the first frame, Y-up.
+        masks: (T,) (H, W) booleans, where the video shows it.
+        objects: The others.
+        fov: Degrees that the pictures span horizontally.
+    """
+    for item in objects:
+        if not item.masks[0].any():
+            raise ValueError(f"{item.name} is not seen in the first frame")
+    alone = [_masked(frame, mask) for frame, mask in zip(frames, masks, strict=True)]
+    crops = preprocess_frames(alone, lambda frame: frame)
+    animation = amv2.animate(crops, asset)
+    assert isinstance(animation, GaussiansAnimation)
+
+    device = amv2.device
+    main = animation.frames[0].to(device)
+    around = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
+    camera, overlap = match_camera(main, alone[0], around[0], fov)
+    _check("the main asset", overlap)
+    tracks = []
+    for item in objects:
+        gaussians = item.gaussians.to(device)
+        pictures = [_masked(f, m) for f, m in zip(frames, item.masks, strict=True)]
+        # All the others may hide it.
+        rest = [other.masks for other in objects if other is not item]
+        hidden = [_any([masks[t], *(m[t] for m in rest)]) for t in range(len(frames))]
+        placed = match_object(
+            gaussians, pictures[0], camera, main, hidden[0], item.size
+        )
+        _check(item.name, placed.overlap)
+        if placed.rivals:
+            logger.warning(
+                f"{item.name}: {len(placed.rivals) + 1} rotations match the first frame "
+                "about as well, the one kept may be wrong"
+            )
+        tracks.append(
+            track_object(
+                gaussians, placed.matrix, pictures, camera, animation.frames, hidden
+            )
+        )
+    name = os.path.splitext(os.path.basename(asset))[0]
+    return Scene(name, animation, objects, tracks, camera, frames[0].size)
+
+
+def load_object(path: str) -> Gaussians:
+    """The Gaussians of an object, without colors that depend on the view: they would
+    have to turn with it."""
+    gaussians = load_ply(path)
+    if gaussians.colors.shape[1] > 1:
+        logger.warning(f"{path}: colors that depend on the view are not kept")
+        gaussians.colors = gaussians.colors[:, :1]
+    return gaussians
+
+
+def _check(name: str, overlap: float) -> None:
+    message = f"{name}: {100 * overlap:.0f}% of overlap with the first frame"
+    if overlap < MIN_MATCH:
+        logger.warning(f"{message}: does the asset look like it?")
+    else:
+        logger.info(message)
+
+
+def _any(masks: list[np.ndarray]) -> np.ndarray:
+    return np.any(masks, axis=0)
+
+
+def _masked(frame: Image.Image, mask: np.ndarray) -> Image.Image:
+    """RGBA picture with a mask as its alpha."""
+    out = on_white(frame)
+    out.putalpha(Image.fromarray(mask.astype(np.uint8) * 255))
+    return out
+
+
+def _moved(gaussians: Gaussians, matrix: np.ndarray) -> Gaussians:
+    return gaussians.to("cpu").transformed(torch.from_numpy(matrix))
+
+
+def _joined(parts: list[Gaussians]) -> Gaussians:
+    """The Gaussians of all parts together, on the CPU."""
+    parts = [part.to("cpu") for part in parts]
+    degrees = max(part.colors.shape[1] for part in parts)
+    colors = [
+        torch.nn.functional.pad(p.colors, (0, 0, 0, degrees - p.colors.shape[1]))
+        for p in parts
+    ]
+    return Gaussians(
+        torch.cat([p.positions for p in parts]),
+        torch.cat([p.rotations for p in parts]),
+        torch.cat([p.scales for p in parts]),
+        torch.cat([p.opacities for p in parts]),
+        torch.cat(colors),
+    )
