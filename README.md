@@ -122,7 +122,8 @@ The character is posed as the first frame; the object can have any orientation, 
   something of the character. If not, add its longest dimension after its masks, in units of the
   character's splat; the depth is then less precise.
 - **Then.** ActionMeshV2 moves the character. The object goes with what holds it, up to the frame
-  where a parabola and a steady spin explain the video better. A second catch is not looked for.
+  where a parabola and a free spin (with its wobble) explain the video better. A second catch is
+  not looked for.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
 - The camera must not move, and the object must be seen in the first frame.
@@ -137,7 +138,21 @@ fitted by `orbit/fit_splat.py`, mean errors of the ball while held / in flight:
 | `scene_to_4d.py` | 10 / 10 cm | 6 / 5 degrees |
 | Both in one splat, `video_to_4d.py --skin` | 62 / 276 cm | 55 / 105 degrees |
 
-Finding the ball takes about 4 minutes on an A40, after the minute of ActionMeshV2.
+On a real throw (the `football` sequence of the
+[CMU Panoptic Studio](https://github.com/CMU-Perceptual-Computing-Lab/panoptic-toolbox), prepared by
+[Dynamic 3D Gaussians](https://github.com/JonathonLuiten/Dynamic3DGaussians); non-commercial
+research only, not included), from one of its cameras at 640 x 360, masks from SAM 2, against the
+place of the ball measured with the others:
+
+| | Position | Long axis of the ball |
+|---|---|---|
+| `scene_to_4d.py` | 9 / 4 cm | 25 / 10 degrees |
+| Both in one splat, `video_to_4d.py --skin` | 12 / 119 cm | |
+
+Nearly all of the error is in the depth, and the release is found 2 frames early. While a hand hides
+most of the ball, its rotation can be wrong for a few frames.
+
+Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
 
 The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
 nodes each), and `scene.json`: the camera, the place of each object at every frame, and the last
