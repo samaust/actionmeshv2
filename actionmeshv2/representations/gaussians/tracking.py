@@ -429,6 +429,12 @@ def _rotations(
     if len(free) >= STEADY:
         times = np.array([seen[k] for k in free])
         spin = _spin(times, [choices[k] for k in free], [losses[k] for k in free])
+    if spin is not None and released > 0 and released in known:
+        # The spin starts from the last rotation held.
+        k = seen.index(released)
+        gaps = Rotation.from_matrix(choices[k] @ spin(np.array([released]))[0].T)
+        gaps = np.minimum((np.degrees(gaps.magnitude()) / SLIP) ** 2, OUTLIER)
+        known[released] = choices[k][(losses[k] + gaps).argmin()]
     out = np.empty((len(sights), 3, 3))
     for t in range(len(sights)):
         if spin is not None and t > released:
@@ -495,14 +501,18 @@ def _spin(
         total += cost(np.arccos(np.clip((traces - 1) / 2, -1, 1)), k)
 
     def rotations(params: np.ndarray, at: np.ndarray) -> Rotation:
-        # Frame after frame, from the first one.
-        frames = np.arange(times[0], max(at.max(), times[-1]))
+        # Frame after frame, from the first one: on, and back.
+        frames = np.arange(min(at.min(), times[0]), max(at.max(), times[-1]))
         shift = (frames + 0.5 - times.mean()) / (times[-1] - times[0])
         moves = Rotation.from_rotvec(params[3:6] + params[6:] * shift[:, None])
-        path = [Rotation.from_rotvec(params[:3])]
-        for move in moves:
-            path.append(move * path[-1])
-        return Rotation.concatenate([path[int(t - times[0])] for t in at])
+        path = {times[0]: Rotation.from_rotvec(params[:3])}
+        for k, t in enumerate(frames):
+            if t >= times[0]:
+                path[t + 1] = moves[k] * path[t]
+        for k, t in reversed(list(enumerate(frames))):
+            if t < times[0]:
+                path[t] = moves[k].inv() * path[t + 1]
+        return Rotation.concatenate([path[t] for t in at])
 
     def gaps(params: np.ndarray) -> list[np.ndarray]:
         """(F,) rotation vectors to the choices of each frame, (C, 3)."""
