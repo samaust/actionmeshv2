@@ -50,6 +50,13 @@ SIZE_ERROR = 0.12  # of a size given: where a contact is looked for
 CONTACT = 0.05  # gap, in sizes of the object, below which something is against it
 INSIDE, WRONG_SIDE = 0.4, 6.0  # what costs a depth: things inside, or on the wrong side
 EDGE = 1  # pixels at the outline of an object whose color is a mixture
+# Details on an object: blur in pixels of the picture, what is around them in sizes of
+# the object, and the most that one counts (logarithm of a color)
+DETAIL, AROUND_DETAIL, MAX_DETAIL = 0.8, 0.05, 0.6
+HUE, LEAST_MARK = (
+    0.15,
+    0.02,
+)  # weight of the marks of another hue beside them, and noise
 NO_CONTACT = 0.25  # gap, in sizes of the object, from which it touches nothing
 
 
@@ -189,6 +196,21 @@ def _marks(
     count = inside.sum(dim=(1, 2), keepdim=True).clamp(min=1)
     # A cast over all of it is no mark.
     return (marks - (marks * inside).sum(dim=(1, 2), keepdim=True) / count) * inside
+
+
+def _details(colors: torch.Tensor, inside: torch.Tensor) -> torch.Tensor:
+    """(V, S, S, 2) lines and letters on an object, from its colors: how much brighter,
+    and how much redder, than around it. Light and shade change slowly over it.
+
+    Args:
+        inside: (V, S, S, 1) the pixels to use, 0 or 1.
+    """
+    logs = torch.log(colors.clamp(min=0) + 0.05)
+    redder = 0.4 * (logs[..., 0] - logs[..., 2])
+    logs = _blurred(torch.stack([logs.mean(dim=3), redder], dim=3), DETAIL)
+    wide = AROUND_DETAIL * colors.shape[1] / OBJECT_MARGIN
+    around = _blurred(logs * inside, wide) / _blurred(inside, wide).clamp(min=0.02)
+    return ((logs - around) * inside).clamp(-MAX_DETAIL, MAX_DETAIL)
 
 
 def _blurred(images: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -516,6 +538,28 @@ class Matcher:
             outlines.double().cpu().numpy(),
             ((change**2).sum(dim=(1, 2, 3)) / count).double().cpu().numpy(),
         )
+
+    def compare_details(self, views: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """As ``compare_marks``, but from the lines and letters on the object, also those
+        of the same hue as the rest (the seams of a ball): 1 minus their correlation."""
+        size, blur = MEDIUM
+        intrinsics = self.camera.cropped(self.box, size)
+        colors, alphas = _rasterized(self.gaussians, views, intrinsics, size)
+        crop, seen = (torch.from_numpy(x).to(colors) for x in self._pictures[size])
+        seen, alpha = seen[..., None], crop[..., 3:]
+        change = _blurred(1.5 * (alphas - alpha) * seen, blur) / size
+        outlines = (change**2).sum(dim=(1, 2, 3))
+
+        both = torch.minimum(alphas, alpha * seen).permute(0, 3, 1, 2)
+        edge = EDGE + 1
+        least = -torch.nn.functional.max_pool2d(-both, 2 * edge + 1, 1, edge)
+        inside = (least > 0.9).to(colors).permute(0, 2, 3, 1)
+        target = crop[..., :3].expand(len(views), -1, -1, -1)
+        colors = colors / alphas.clamp(min=0.05)
+        a, b = _details(target, inside), _details(colors, inside)
+        sizes = (a**2).sum(dim=(1, 2, 3)) * (b**2).sum(dim=(1, 2, 3))
+        apart = 1 - (a * b).sum(dim=(1, 2, 3)) / (sizes + 1e-9).sqrt()
+        return outlines.double().cpu().numpy(), apart.double().cpu().numpy()
 
     def refine(
         self,

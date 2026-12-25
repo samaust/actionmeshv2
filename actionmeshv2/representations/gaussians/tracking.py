@@ -66,7 +66,14 @@ STEADY, UNSTEADY = 5, 20.0  # frames needed to fit a spin, and degrees off to re
 # how much the marks on the object have to tell some from others (0: nothing, 1: all)
 ROLLS, ROLLED, MARKED = np.radians(np.arange(0, 360, 10)), 12, 0.2
 STEPS = 20.0, 8.0  # degrees around a spin where the pictures are looked at again
+# A ball: its longest dimension at most this many times the shortest, and the least error of
+# the details drawn on it. Rotations tried, and around those of the frames beside it, up to
+# so many degrees; degrees of the steps that refine them
+ROUND, DETAILS_ERROR = 1.1, 0.1
+ALL_TURNS, NEXT_TURNS, NEXT, AROUND_TURNS = 1000, 200, 40.0, (8.0, 4.0)
 MARKS_ERROR = 0.01  # least error expected of the colors of the marks
+AXES = np.concatenate([np.eye(3), -np.eye(3)])
+CORNERS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
 # Degrees by which an object may turn in a hand, in all and from one frame to the next;
 # share of the object to see for its rotation to be known better than from the hand
 SLIP, SLIDE, SHOWN = 30.0, 15.0, 0.4
@@ -142,7 +149,10 @@ def track_object(
     start = matrix[:3, :3] @ middle + matrix[:3, 3]
     length = 2 * float(np.quantile(np.linalg.norm(points - start, axis=1), 0.998))
 
-    sights = _look(gaussians, scale, first, start, frames, cameras, hidden, length)
+    ball = _is_ball(solid)
+    sights = _look(
+        gaussians, scale, first, start, frames, cameras, hidden, length, ball
+    )
     # Those that are missing are put back, not seen.
     unknown = np.full(2, np.nan)
     times = frame_times(
@@ -177,7 +187,7 @@ def track_object(
         held = phases.held
         centers[held] = _as_seen(holds[hold].centers, sights, cameras, held)[held]
     axis = _own_axis(solid)
-    rotations = _rotations(sights, first, turns, phases.arcs, cameras.axes, axis)
+    rotations = _rotations(sights, first, turns, phases.arcs, cameras.axes, axis, ball)
 
     matrices = np.tile(np.eye(4), (count, 1, 1))
     matrices[:, :3, :3] = scale * rotations
@@ -285,14 +295,17 @@ def _look(
     cameras: Cameras,
     hidden: list[np.ndarray],
     length: float,
+    ball: bool,
 ) -> list[_Sight | None]:
     """What each picture tells of the object, None where too little of it is seen."""
+    measure = Matcher.compare_details if ball else Matcher.compare_marks
     pixels, depths = cameras.project(start[None], np.zeros(1, int))
     depth, before = float(depths[0]), [cameras.axes[0] @ first]
     matcher = Matcher(gaussians, frames[0], cameras[0], hidden[0])
     again = partial(_compared, matcher, depth, scale)
-    sights: list[_Sight | None] = [
-        _Sight(np.zeros(1), before[0][None], pixels, depths, 1.0, again)  # known
+    marks = partial(_marks, measure, matcher, depth, scale, pixels[0])
+    sights: list[_Sight | None] = [  # known, but for how a ball is turned
+        _Sight(np.zeros(1), before[0][None], pixels, depths, 1.0, again, marks)
     ]
     for t in range(1, len(frames)):
         mask = np.asarray(frames[t].getchannel("A")) > 127
@@ -310,7 +323,7 @@ def _look(
         found_depths = depth * scale / scales
         compare = partial(_compared, matcher, depth, scale)
         known = matcher, found_depths[0], scale, centers[0]
-        marks, colors = partial(_marks, *known), partial(_colors, *known)
+        marks, colors = partial(_marks, measure, *known), partial(_colors, *known)
         seen = costs, rotations, centers, found_depths, share
         sights.append(_Sight(*seen, compare, marks, colors))
         depth = float(np.clip(sights[-1].depths[0], 0.8 * depth, 1.25 * depth))
@@ -331,6 +344,7 @@ def _compared(
 
 
 def _marks(
+    measure: Callable[[Matcher, np.ndarray], tuple[np.ndarray, np.ndarray]],
     matcher: Matcher,
     depth: float,
     scale: float,
@@ -339,7 +353,7 @@ def _marks(
 ) -> tuple[np.ndarray, np.ndarray]:
     """(V,) costs of the outlines and (V,) of the marks of an object at a known place,
     for (V, 3, 3) rotations to the camera."""
-    return matcher.compare_marks(_views(matcher, depth, scale, center, rotations))
+    return measure(matcher, _views(matcher, depth, scale, center, rotations))
 
 
 def _colors(
@@ -635,6 +649,7 @@ def _rotations(
     arcs: np.ndarray,
     axes: np.ndarray,
     axis: np.ndarray,
+    ball: bool = False,
 ) -> np.ndarray:
     """(T, 3, 3) rotations of the object in the scene: of those that match each picture,
     the ones that make it turn the most steadily; with what holds it, or steadily, where
@@ -647,6 +662,7 @@ def _rotations(
         arcs: (T,) 0 where it is held, else the number of its parabola.
         axes: (T, 3, 3) those to the camera.
         axis: (3,) that of the object about which it is the most symmetric.
+        ball: Whether it is as symmetric about any other.
     """
     seen = [
         t
@@ -676,9 +692,21 @@ def _rotations(
             loss = max(others[1] - costs[0], 0) / (0.15 * noise)
             choices[0] = np.append(choices[0], axes[0].T @ more[1:], axis=0)
             losses[0] = np.append(losses[0], loss)
-    choices, losses, marked = _rolled(
-        [sights[t] for t in seen], choices, losses, axis, axes[seen], 0.15 * noise
-    )
+    looks = [sights[t] for t in seen]
+    marked = None
+    if ball:
+        choices, losses, marked = _turned(looks, choices, losses, axes[seen])
+        if marked is not None:
+            # As it was placed, unless what is drawn on it tells otherwise.
+            best = choices[0][losses[0].argmin()]
+            costs = sights[0].marks(axes[0] @ np.stack([first, best]))[1]
+            if costs[0] - costs[1] > RIVAL_LOSS * 0.15 * marked:
+                first = best
+            choices[0], losses[0] = first[None], np.zeros(1)
+    else:
+        choices, losses, marked = _rolled(
+            looks, choices, losses, axis, axes[seen], 0.15 * noise
+        )
     for k, t in enumerate(seen):
         if 0 < t <= released:
             grip, shown = turns[t] @ first, min(sights[t].share, 1.0)
@@ -724,7 +752,8 @@ def _rotations(
 
         # Caught, it turns on for a moment.
         k = free[-1] + 1
-        if k < len(seen) and not arcs[seen[k]] and seen[k] == times[-1] + 1:
+        next_one = k < len(seen) and not arcs[seen[k]] and seen[k] == times[-1] + 1
+        if next_one and not (ball and marked):
             t, spin = seen[k], found[0][0]
             costs, more = sights[t].compare(axes[t] @ spin(times[-1:] + 1)[0])
             costs = (costs - sights[t].costs.min()) / (0.15 * noise)
@@ -832,8 +861,9 @@ def _rolled(
     ends = Rotation.from_rotvec(np.pi * across) * rolls
     rolls = np.concatenate([rolls.as_matrix(), ends.as_matrix()])
     rolled, bases, outlines, marks = [], [], [], []
-    for sight, options, loss, view in zip(sights, choices, losses, axes, strict=True):
-        if sight.marks is None:
+    for k, view in enumerate(axes):
+        sight, options, loss = sights[k], choices[k], losses[k]
+        if not k:  # the first picture was looked at closely
             continue
         # The directions of the axis that match, either end first.
         lines, kept = options @ axis, []
@@ -854,26 +884,93 @@ def _rolled(
         return choices, losses, None
     noise = max(float(np.median([x.min() for x in marks])), least)
 
-    out_choices, out_losses, k = [], [], 0
-    for sight, options, loss in zip(sights, choices, losses, strict=True):
-        if sight.marks is None:
-            out_choices.append(options)
-            out_losses.append(loss)
-            continue
+    out_choices, out_losses, k = choices[:1], losses[:1], 0
+    for sight in sights[1:]:
         shown = min(sight.share, 1.0)
         total = bases[k] + shown * outlines[k]
         total += shown * (marks[k] - marks[k].min()) / (0.15 * noise)
-        kept = []
-        for i in np.argsort(total):
-            traces = np.einsum("nij,ij->n", rolled[k][kept], rolled[k][i])
-            if (traces < 1 + 2 * np.cos(np.radians(15.0))).all():
-                kept.append(int(i))
-            if len(kept) == ROLLED:
-                break
+        kept = _unlike(rolled[k], total, ROLLED)
         out_choices.append(rolled[k][kept])
         out_losses.append(total[kept] - total[kept].min())
         k += 1
     return out_choices, out_losses, noise
+
+
+def _turned(
+    sights: list[_Sight],
+    choices: list[np.ndarray],
+    losses: list[np.ndarray],
+    axes: np.ndarray,
+) -> tuple[list[np.ndarray], list[np.ndarray], float | None]:
+    """The rotations of a ball as the lines and letters on it tell, all of them tried, as
+    ``_rolled`` gives them. Its outline shows nothing of them, its shades mislead."""
+    rng = np.random.default_rng(0)
+    everywhere = Rotation.random(ALL_TURNS, rng).as_matrix()
+    ways = rng.normal(size=(NEXT_TURNS, 3))
+    ways /= np.linalg.norm(ways, axis=1, keepdims=True)
+    ways *= np.radians(NEXT) * rng.random((NEXT_TURNS, 1)) ** (1 / 3)
+    ways = np.concatenate([np.eye(3)[None], Rotation.from_rotvec(ways).as_matrix()])
+    steps = [
+        Rotation.from_rotvec(np.radians(step) * np.concatenate([AXES, 0.58 * CORNERS]))
+        for step in AROUND_TURNS
+    ]
+
+    def best(k: int, tries: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        """The best of (N, 3, 3) rotations in the scene, refined; their costs; and the
+        usual cost of all."""
+        marks = sights[k].marks
+        tries = axes[k] @ tries
+        cost = marks(tries)[1]
+        usual = float(np.median(cost))
+        kept = _unlike(tries, cost, ROLLED)
+        tries, cost = tries[kept], cost[kept]
+        rows = np.arange(len(tries))
+        for moves in steps:
+            nearby = np.einsum("nij,cjk->cnik", moves.as_matrix(), tries)
+            more = marks(nearby.reshape(-1, 3, 3))[1].reshape(len(tries), -1)
+            picked = more.argmin(axis=1)
+            better = more[rows, picked] < cost
+            tries = np.where(better[:, None, None], nearby[rows, picked], tries)
+            cost = np.minimum(more[rows, picked], cost)
+        return axes[k].T @ tries, cost, usual
+
+    def beside(k: int) -> np.ndarray:
+        """Rotations around the best ones of a frame: those of the next frames."""
+        return np.einsum("nij,cjk->cnik", ways, found[k][:3]).reshape(-1, 3, 3)
+
+    found, costs, told = [], [], []
+    for k, options in enumerate(choices):
+        tries = [everywhere, options] + ([beside(k - 1)] if k else [])
+        turns, cost, usual = best(k, np.concatenate(tries))
+        order = np.argsort(cost)
+        found.append(turns[order])
+        costs.append(cost[order])
+        told.append(1 - (cost.min() + DETAILS_ERROR) / (usual + DETAILS_ERROR))
+    for k in range(len(found) - 1, -1, -1):  # and back: what follows is known too
+        turns, cost = found[k], costs[k]
+        if k + 1 < len(found):
+            more, others, _ = best(k, beside(k + 1))
+            turns, cost = np.concatenate([turns, more]), np.concatenate([cost, others])
+        kept = _unlike(turns, cost, ROLLED)
+        found[k], costs[k] = turns[kept], cost[kept]
+    if np.median(told) < MARKED:
+        return choices, losses, None
+    noise = max(float(np.median([x.min() for x in costs])), DETAILS_ERROR)
+    shown = [min(sight.share, 1.0) for sight in sights]
+    out = [s * (x - x.min()) / (0.15 * noise) for s, x in zip(shown, costs)]
+    return found, out, noise
+
+
+def _unlike(rotations: np.ndarray, costs: np.ndarray, count: int) -> list[int]:
+    """The best (N, 3, 3) rotations, up to ``count``, 15 degrees apart or more."""
+    kept: list[int] = []
+    for i in np.argsort(costs):
+        traces = np.einsum("nij,ij->n", rotations[kept], rotations[i])
+        if (traces < 1 + 2 * np.cos(np.radians(15.0))).all():
+            kept.append(int(i))
+        if len(kept) == count:
+            break
+    return kept
 
 
 def _closer(
@@ -912,6 +1009,12 @@ def _closer(
         out_choices.append(np.concatenate([options, tries[best]]))
         out_losses.append(np.concatenate([given, tried[best]]))
     return out_choices, out_losses
+
+
+def _is_ball(points: np.ndarray) -> bool:
+    """Whether (N, 3) points look the same, but for their colors, from all sides."""
+    values = np.linalg.eigvalsh(np.cov(points.T))
+    return bool(values[2] < ROUND**2 * values[0])
 
 
 def _own_axis(points: np.ndarray) -> np.ndarray:

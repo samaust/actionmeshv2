@@ -145,8 +145,10 @@ orientation, place and size.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
 - **Spin.** The outline of a ball does not show its spin, and the highlight of a shiny one stays on
-  top of it. What is drawn on it tells: marks of another hue than the rest (white laces on brown
-  leather). Without any, the spin comes from the shades of the ball, and can be wrong if it is shiny.
+  top of it. What is drawn on it tells: on a round ball, its lines and letters (the seams of a
+  basketball), so its splat must show them where they are, on all sides; on another object, marks of
+  another hue than the rest (white laces on brown leather). Without any, the spin comes from the shades
+  of the object, and can be wrong if it is shiny.
 - **Missing frames.** A video that was sped up, or converted to fewer frames per second, by leaving
   frames out jumps at regular steps, and no parabola goes through it. This is found from the pace of the
   object, and the missing frames are put back while it is followed. The result has the frames of the
@@ -202,11 +204,31 @@ true motion with a drift of 10 cm in depth, and ViPE by the true camera with err
 | With `--camera` | 5 / 4 cm | 4 / 7 degrees | 6 cm |
 | Without | 14 / 19 cm | 10 / 14 degrees | 19 cm |
 
-The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. In one of the 8
-flights, the spin is 35 degrees off. This has not been tried on a real dribble yet: blur, and a real
-motion of ActionMeshV2, will be harder.
+The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. The rotations of
+this table are from the colors of the ball, and in one of the 8 flights the spin was 35 degrees off. With
+its lines instead, as now, tried on the tracking alone (with the true camera and motion), they are 2 / 1
+degrees off, but for the last frame, just caught, which is 160 degrees off.
 
-Finding the ball takes 1 to 4 minutes on an A40, after the minute of ActionMeshV2.
+On a real dribble ([a stock clip](https://www.pexels.com/video/5586698/), not included: the first 96
+frames, 720 x 1280, camera on the move, 1 frame out of 4.4 missing), with ActionMeshV2, ViPE, and masks
+from SAM 2, on an A40. No 3D truth is known, so against the video itself:
+
+| | |
+|---|---|
+| Middle of the ball | 3 pixels off on average, 21 at most, for a radius of 57 |
+| Size of the ball | 6% too small on average |
+| Rotation of the ball, where it can be measured | 3 degrees off on average, 8 at most |
+| Bounces | at frames 14.4, 46.3 and 75.2; seen on the ground around 14-15, 45-46 and 75-76 |
+| Outline of the player | 89% of overlap, 88% at least |
+
+It spins by about 15 degrees per frame after each bounce, as in the video. The splat of the player comes
+from one picture (frame 51, both hands visible, with TripoSplat). That of the ball could not: its back
+side was wrong, and nothing was found to match. It was made from all the frames instead, on a sphere, so
+its rotations are not measured independently of it. The hands are the weakest part: fingers do not always
+close on the ball, and bits of them float below in some frames.
+
+The whole command takes about 11 minutes there, 5 of them to follow the ball, after ViPE (9 minutes for
+the 365 frames of the clip).
 
 The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
 nodes each), and `scene.json`: the camera and the place of each object at every frame, when it is held,
