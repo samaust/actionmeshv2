@@ -27,10 +27,12 @@ from actionmeshv2.representations.gaussians.hands import (
     close,
     find_fingers,
     find_hands,
+    find_tips,
     Fingers,
     GAP,
     Hand,
     lay_hands,
+    Tips,
     wrist,
 )
 from scipy import sparse
@@ -249,6 +251,7 @@ def reach(
     held: np.ndarray,
     covered: np.ndarray,
     cameras: Cameras,
+    masks: list[np.ndarray] | None = None,
 ) -> list[Gaussians]:
     """The same Gaussians, the arms turned about the shoulders for the hands to touch the
     round object that they hold, and the fingers bent to lie on it. A body seen from one
@@ -261,9 +264,12 @@ def reach(
         held: (T,) booleans: where something holds it.
         covered: (T,) the part of it that the others hide: if hardly any, the hand is
             behind it.
+        masks: (T,) (H, W) booleans: where the pictures show the person. Fingers go to the
+            fingertips that show past the object.
     """
     count, radius = len(frames), length / 2
-    moves = np.full((len(arms), count), np.nan)
+    moves = np.full((len(arms), count, 3), np.nan)
+    tips: list[Tips | None] = [None] * count
     solid = [(f.opacities > SOLID).cpu().numpy() for f in frames[:1]][0]
     runs = np.split(np.arange(count), np.flatnonzero(np.diff(held)) + 1)
     points = [f.positions.double().cpu().numpy() for f in frames]
@@ -293,12 +299,25 @@ def reach(
         a = int(np.median(beside, axis=1).argmin())
         if np.median(beside[a]) < length:
             if arms[a].fingers is not None:
-                found[a] = _grips(arms[a], points, places, radius, run, shown, cameras)
-            moves[a, run] = median_filter(found[a], 5, mode="nearest")
+                if masks is not None and shown:
+                    for t in run:
+                        now = points[t][arms[a].index]
+                        tips[t] = _tips(
+                            masks[t], arms[a], now, places[t], radius, t, cameras
+                        )
+                found_ = _grips(
+                    arms[a], points, places, radius, run, shown, tips, cameras
+                )
+            else:
+                hand = arms[a].index[arms[a].hand]
+                rays = [points[t][hand].mean(axis=0) - cameras.eyes[t] for t in run]
+                rays = np.array([ray / np.linalg.norm(ray) for ray in rays])
+                found_ = found[a][:, None] * rays
+            moves[a, run] = median_filter(found_, (5, 1), mode="nearest")
     out = list(frames)
     told = []
     for a, arm in enumerate(arms):
-        known = np.flatnonzero(np.isfinite(moves[a]))
+        known = np.flatnonzero(np.isfinite(moves[a, :, 0]))
         if not len(known):
             continue
         # Slowly to it before, and back after.
@@ -309,9 +328,9 @@ def reach(
         parts = np.where(apart < 0, 0, (1 - apart / FADE).clip(0))
         parts /= np.maximum(parts.sum(axis=0), 1)
         values = np.stack([moves[a, known[x]] for x in (before, after)])
-        total = (parts * values).sum(axis=0)
+        total = (parts[..., None] * values).sum(axis=0)
         index = torch.from_numpy(arm.index)
-        for t in np.flatnonzero(total):
+        for t in np.flatnonzero(total.any(axis=1)):
             now = points[t][arm.index]
             root = now[(arm.share > 0.3) & (arm.share < 0.9)]
             shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
@@ -319,13 +338,12 @@ def reach(
                 hand = now[arm.hand].mean(axis=0)
             else:
                 hand = wrist(now, arm.fingers)
-            ray = hand - cameras.eyes[t]
-            goal = hand + total[t] * ray / np.linalg.norm(ray)
+            goal = hand + total[t]
             turn = _towards(hand - shoulder, goal - shoulder)
             longer = np.linalg.norm(goal - shoulder) / np.linalg.norm(hand - shoulder)
             longer = np.clip(longer, 1 / LONGER, LONGER)
             goals = shoulder + longer * (now - shoulder) @ turn.T
-            told.append(abs(total[t]))
+            told.append(np.linalg.norm(total[t]))
             loose = arm.share
             if arm.fingers is not None:
                 # The picture shows well how the hand is turned: it stays so.
@@ -338,13 +356,53 @@ def reach(
             turns = Rotation.from_rotvec(turns).as_matrix()
             out[t] = _placed_at(out[t], index, goals, turns)
         if arm.fingers is not None:
-            _hold(out, arm, arm.fingers, known, before, after, parts, places, radius)
+            _hold(
+                out,
+                arm.index,
+                arm.fingers,
+                known,
+                before,
+                after,
+                parts,
+                places,
+                radius,
+                tips,
+            )
     if told:
         logger.info(
             f"Hands moved by {np.mean(told) / length:.2f} times the size of the object "
             f"on average to touch it, {np.max(told) / length:.2f} at most"
         )
     return out
+
+
+def _tips(
+    mask: np.ndarray,
+    arm: Arm,
+    points: np.ndarray,
+    place: np.ndarray,
+    radius: float,
+    t: int,
+    cameras: Cameras,
+) -> Tips | None:
+    """The fingertips that a picture shows past a ball, in the scene.
+
+    Args:
+        points: (N, 3) those of the arm.
+    """
+    forearm = points[(arm.fingers.whole < 0.5) & (arm.share > 0.9)]
+    if not len(forearm):
+        return None
+    middles = np.stack([place, forearm.mean(axis=0)])
+    pixels, depths = cameras.project(middles, np.array([t, t]))
+    size = cameras.intrinsics[0, 0] * radius / depths[0]
+    found = find_tips(mask, pixels[0], size, pixels[1])
+    if found is None:
+        return None
+    aside = cameras.axes[t].T @ np.append(found[0], 0.0)
+    ray = (place - cameras.eyes[t]) / np.linalg.norm(place - cameras.eyes[t])
+    aside -= (aside @ ray) * ray
+    return Tips(aside / np.linalg.norm(aside), found[1])
 
 
 def _grips(
@@ -354,35 +412,52 @@ def _grips(
     radius: float,
     run: np.ndarray,
     shown: bool,
+    tips: list[Tips | None],
     cameras: Cameras,
 ) -> np.ndarray:
-    """(R,) how far to take a hand from the camera, in some frames, for its fingers to lie
-    on the object that it holds as they are: bent as little as possible. If the picture
-    shows (``shown``) that nothing is in front of the object, the hand is not."""
+    """(R, 3) how to move a hand, in some frames, for its fingers to lie on the object that
+    it holds as they are, bent as little as possible: away from the camera, and to the
+    fingertips (``tips``) that the pictures show. If they show (``shown``) that nothing is
+    in front of the object, the hand is not."""
     assert arm.fingers is not None
-    steps = np.arange(-1.5, 1.51, 0.1) * 2 * radius
-    costs = np.empty((len(run), len(steps)))
+    steps = np.arange(-1.5, 1.51, 0.15) * 2 * radius
+    told = [tips[t] for t in run if tips[t] is not None]
+    asides = np.arange(0, 0.61, 0.15) * radius if told else np.zeros(1)
+    costs = np.empty((len(run), len(asides), len(steps)))
+    ways = np.zeros((len(run), 2, 3))
     for k, t in enumerate(run):
         ray = places[t] - cameras.eyes[t]
         ray /= np.linalg.norm(ray)
+        tip = tips[t]
+        if told and tip is None:  # as in the closest frame that shows them
+            tip = tips[
+                min((x for x in run if tips[x] is not None), key=lambda x: abs(x - t))
+            ]
+        aside = np.zeros(3) if tip is None else tip.aside
+        ways[k] = aside, ray
         now = points[t][arm.index]
-        for i, step in enumerate(steps):
-            costs[k, i] = close(now, arm.fingers, places[t] - step * ray, radius)[1]
         away = now[arm.hand] - places[t]
         along = away @ ray
         inside = np.linalg.norm(away - along[:, None] * ray, axis=1) < 0.9 * radius
+        for j, shift in enumerate(asides):
+            for i, step in enumerate(steps):
+                center = places[t] - step * ray - shift * aside
+                costs[k, j, i] = close(now, arm.fingers, center, radius, tip)[1]
         if shown and inside.mean() > 0.5:
             front = along[inside] + steps[:, None] < 0
             costs[k] += front.mean(axis=1) / GAP**2
-    costs += GRIP * (steps / radius) ** 2
+    costs += GRIP * (steps**2 + asides[:, None] ** 2) / radius**2
     # The frames next to it tell too.
     near = np.abs(run[:, None] - run) <= 2
-    return steps[(near @ costs).argmin(axis=1)]
+    costs = np.einsum("kl,lji->kji", near.astype(float), costs)
+    best = costs.reshape(len(run), -1).argmin(axis=1)
+    j, i = np.unravel_index(best, costs.shape[1:])
+    return asides[j][:, None] * ways[:, 0] + steps[i][:, None] * ways[:, 1]
 
 
 def _hold(
     frames: list[Gaussians],
-    arm: Arm,
+    chosen: np.ndarray,
     fingers: Fingers,
     known: np.ndarray,
     before: np.ndarray,
@@ -390,22 +465,26 @@ def _hold(
     parts: np.ndarray,
     places: np.ndarray,
     radius: float,
+    tips: list[Tips | None],
 ) -> None:
     """Bend the fingers of a hand, in place, to lie on the object where it holds it.
 
     Args:
+        chosen: (N,) which Gaussians are those of the arm.
         known: (K,) the frames where it does.
         before, after, parts: (T,), (T,) and (2, T) which of them are next to each frame,
             and how much of them stays there.
     """
 
     def now(t: int) -> np.ndarray:
-        return frames[t].positions.double().cpu().numpy()[arm.index]
+        return frames[t].positions.double().cpu().numpy()[chosen]
 
-    spins = np.stack([close(now(t), fingers, places[t], radius)[0] for t in known])
+    spins = np.stack(
+        [close(now(t), fingers, places[t], radius, tips[t])[0] for t in known]
+    )
     for run in np.split(np.arange(len(known)), np.flatnonzero(np.diff(known) > 1) + 1):
         spins[run] = median_filter(spins[run], (5, 1, 1), mode="nearest")
-    index = torch.from_numpy(arm.index)
+    index = torch.from_numpy(chosen)
     for t, frame in enumerate(frames):
         spin = parts[0, t] * spins[before[t]] + parts[1, t] * spins[after[t]]
         if not spin.any():

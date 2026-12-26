@@ -35,6 +35,9 @@ BACK, KEPT = 8.0, 0.5  # frames; share of the fix of the asset frame that stays 
 # the gap that matters and the one that is too large to close, in radii of the ball; share of
 # a finger that may be in it; points of each bone that are looked at
 LARGE, LOT, GAP, LOOSE, SKIN, FEW = 32, 12.0, 0.06, 0.3, 0.1, 40
+# Fingertips past the outline of a ball: from where to where, in radii of it; pixels that
+# they need, as a share of it; and their weight
+BESIDE, PAST, TIPS, SHOWS = 1.03, 1.4, 0.003, 0.3
 
 
 @dataclass
@@ -408,8 +411,48 @@ def find_fingers(
     return None
 
 
+@dataclass
+class Tips:
+    """Fingertips that a picture shows past the outline of a ball.
+
+    Attributes:
+        aside: (3,) where they are from its middle, across the view.
+        far: How far, in radii of it.
+    """
+
+    aside: np.ndarray
+    far: float
+
+
+def find_tips(
+    mask: np.ndarray, center: np.ndarray, radius: float, arm: np.ndarray
+) -> tuple[np.ndarray, float] | None:
+    """The fingertips that show on the side of a ball away from the arm: (2,) the way to
+    them in the picture, and how far they go, in radii of the ball.
+
+    Args:
+        mask: (H, W) booleans: the pixels of the person.
+        center, radius: The ball, in pixels.
+        arm: (2,) a pixel of the arm.
+    """
+    rows, columns = np.nonzero(mask)
+    away = (np.column_stack([columns, rows]) + 0.5 - center) / radius
+    far = np.linalg.norm(away, axis=1)
+    to_arm = (arm - center) / max(np.linalg.norm(arm - center), 1e-9)
+    # Not along the outline of the ball, that both masks may miss.
+    tips = (far > BESIDE) & (far < PAST) & (away @ to_arm < -0.2 * far)
+    if tips.sum() * 1.0 < TIPS * np.pi * radius**2:
+        return None
+    aside = (away[tips] / far[tips, None]).mean(axis=0)
+    return aside / np.linalg.norm(aside), float(np.quantile(far[tips], 0.8))
+
+
 def close(
-    points: np.ndarray, fingers: Fingers, center: np.ndarray, radius: float
+    points: np.ndarray,
+    fingers: Fingers,
+    center: np.ndarray,
+    radius: float,
+    tips: Tips | None = None,
 ) -> tuple[np.ndarray, float]:
     """How much to bend each finger for it to lie on a ball, (F, 3) the turn of each of its
     joints in the frame of the asset, and what is left: how badly the hand holds the ball.
@@ -417,6 +460,7 @@ def close(
     Args:
         points: (N, 3) those of the arm in a frame.
         center, radius: The ball.
+        tips: Those of the fingertips that the picture shows. All may reach there.
     """
     tried = np.arange(-LARGE, LARGE + 1, LARGE / 8)
     palm, _ = _carried(points, fingers, fingers.palm)
@@ -438,6 +482,10 @@ def close(
                 if k < len(bones) - 2 and gap > 0:
                     continue  # only its end needs to touch
                 costs[i] += (min(gap, LOOSE) / GAP) ** 2
+                if tips is not None and k == len(bones) - 1:
+                    ends = few[k] @ turn.T + move - center
+                    short = tips.far - np.quantile(ends @ tips.aside, 0.9) / radius
+                    costs[i] += SHOWS * (np.clip(short, 0, LOOSE) / GAP) ** 2
         out[f] = np.radians(angles[costs.argmin()]) * spin @ palm
         left += costs.min() / len(fingers.bones)
     return out, left

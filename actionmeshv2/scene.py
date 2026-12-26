@@ -256,7 +256,7 @@ def animate_scene(
             )
         )
         if arms:
-            _reach(animation, arms, gaussians, tracks[-1], cameras)
+            _reach(animation, arms, gaussians, tracks[-1], cameras, masks)
     name = os.path.splitext(os.path.basename(asset))[0]
     size = frames[0].size
     return Scene(name, animation, objects, tracks, cameras, size, asset_frame)
@@ -268,6 +268,7 @@ def _reach(
     gaussians: Gaussians,
     track: Track,
     cameras: Cameras,
+    masks: list[np.ndarray],
 ) -> None:
     """Take the hands of the main asset to a ball that they hold, and its nodes with
     them (``bodies.reach``)."""
@@ -279,7 +280,7 @@ def _reach(
     length = float((high - low).mean() * np.linalg.norm(track.matrices[0, :3, 0]))
     before = animation.frames
     animation.frames = reach(
-        before, arms, places, length, track.held, track.covered, cameras
+        before, arms, places, length, track.held, track.covered, cameras, masks
     )
     index = torch.from_numpy(np.asarray(animation.node_indices)).long()
     positions, rotations = animation.node_positions, animation.node_rotations
