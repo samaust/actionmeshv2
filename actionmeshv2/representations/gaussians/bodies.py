@@ -22,6 +22,16 @@ from actionmeshv2.representations.gaussians.gaussians import (
     _quaternion_multiply,
     Gaussians,
 )
+from actionmeshv2.representations.gaussians.hands import (
+    bend,
+    close,
+    find_fingers,
+    find_hands,
+    Fingers,
+    GAP,
+    Hand,
+    lay_hands,
+)
 from scipy import sparse
 from scipy.ndimage import median_filter
 from scipy.sparse.csgraph import connected_components
@@ -35,6 +45,7 @@ RINGS = 2  # of neighbors around a point of the skin, which tell how it turns
 STEPS = 30  # to place the body on the asset
 STILL = 0.05  # share of an arm in a point, under which it belongs to the trunk
 SOME, AROUND = 24, 32  # frames, and neighbors, that tell clothes from an arm
+CLOSE = 0.01  # heights from the skin of a hand that is laid on the asset
 APART = 0.04  # heights between an arm and the trunk that tell with which a point goes
 HAND = 0.75  # of the length of an arm, from where on it is the hand
 # Share of an object that a hand behind it may seem to hide; share of this hand that may be
@@ -43,6 +54,7 @@ COVERED, TOUCH = 0.12, 0.2
 # To reach an object: weight of the move (rather a small one), frames that it takes, and to
 # come back, and how much longer an arm may get
 RATHER, FADE, LONGER = 0.05, 5.0, 1.15
+GRIP = 1.0  # weight of the move of a hand, against how badly it holds the object
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
 
@@ -57,6 +69,9 @@ class BodyMotion:
         arms: (V,) how much each point belongs to an arm, from 0 (trunk, head, legs) to 1.
         focals: (T,) the focal length that it assumed for each picture, in pixels.
         center: (2,) pixel that this camera looks at.
+        bones: (V,) the bone that each point goes with the most, for the fingers. None: they
+            go with the skin that is next to them, maybe that of another finger.
+        parents: (J,) the bone that each bone hangs on, itself or -1 for the first.
     """
 
     vertices: np.ndarray
@@ -64,6 +79,8 @@ class BodyMotion:
     arms: np.ndarray
     focals: np.ndarray
     center: np.ndarray
+    bones: np.ndarray | None = None
+    parents: np.ndarray | None = None
 
 
 @dataclass
@@ -73,11 +90,13 @@ class Arm:
     Attributes:
         index, share: (N,) which ones, and how much they belong to it, up to 1.
         hand: (N,) booleans: those of the hand.
+        fingers: Its fingers, if the bones of the body are known.
     """
 
     index: np.ndarray
     share: np.ndarray
     hand: np.ndarray
+    fingers: Fingers | None = None
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -92,6 +111,8 @@ def load_body(path: str, frames: np.ndarray) -> BodyMotion:
         data["arms"].astype(float),
         np.broadcast_to(data["focals"], count)[frames].astype(float),
         data["center"].astype(float),
+        data["bones"].astype(int) if "bones" in data else None,
+        data["parents"].astype(int) if "parents" in data else None,
     )
 
 
@@ -130,6 +151,10 @@ def follow_arms(
     for t in range(len(skin)):
         turn, move = _rigid(moved[t, trunk], positions[t, trunk], near)
         skin[t] = skin[t] @ turn.T + move
+    hands: list[Hand] = []
+    if body.bones is not None and body.parents is not None:
+        hands = find_hands(body.bones, body.parents, body.arms, links)
+        skin = lay_hands(skin, body.faces, hands, solid, asset_frame)
     turns = _turns(skin, asset_frame, links)
 
     ties = _Ties(skin[asset_frame], body.arms, positions[asset_frame])
@@ -141,6 +166,11 @@ def follow_arms(
 
     ties = _Ties(skin[asset_frame], body.arms, centers)
     ties.arms = _without_clothes(frames, ties, skin, turns, positions, asset_frame)
+    for hand in hands:
+        # Fingers may hang beside clothes, but this skin is laid on theirs.
+        own = hand.weights.sum(axis=1)[ties.near[:, 0]] > 0.5
+        own &= np.linalg.norm(ties.offsets[:, 0], axis=1) < CLOSE * np.ptp(solid[:, 1])
+        ties.arms[own & (ties.arms > 0.3)] = 1
     out = []
     changes = []
     chosen = np.flatnonzero(ties.arms > 0)
@@ -177,12 +207,17 @@ def follow_arms(
         out,
         new_positions.astype(positions.dtype),
         new_rotations.astype(rotations.dtype),
-        _arms(skin[asset_frame], body, links, ties),
+        _arms(skin[asset_frame], body, links, ties, hands, centers),
     )
 
 
 def _arms(
-    skin: np.ndarray, body: BodyMotion, links: sparse.csr_matrix, ties: "_Ties"
+    skin: np.ndarray,
+    body: BodyMotion,
+    links: sparse.csr_matrix,
+    ties: "_Ties",
+    hands: list[Hand],
+    centers: np.ndarray,
 ) -> list[Arm]:
     """The Gaussians of each arm, from the skin that they are tied to."""
     limbs = np.flatnonzero(body.arms > 0.5)
@@ -200,7 +235,8 @@ def _arms(
         hand[limb] = away[limb] > HAND * away[limb].max()
         nearest = ties.near[:, 0]
         index = np.flatnonzero(inside[nearest] & (ties.arms > 0))
-        out.append(Arm(index, ties.arms[index], hand[nearest[index]]))
+        fingers = find_fingers(hands, skin, nearest[index], centers[index])
+        out.append(Arm(index, ties.arms[index], hand[nearest[index]], fingers))
     return out
 
 
@@ -214,7 +250,7 @@ def reach(
     cameras: Cameras,
 ) -> list[Gaussians]:
     """The same Gaussians, the arms turned about the shoulders for the hands to touch the
-    round object that they hold. A body seen from one side has its arms in the right
+    round object that they hold, and the fingers bent to lie on it. A body seen from one side has its arms in the right
     direction, but not so well at the right distance; a ball that bounces is better known.
 
     Args:
@@ -254,6 +290,8 @@ def reach(
                 found[a, k] = steps[cost.argmin()]
         a = int(np.median(beside, axis=1).argmin())
         if np.median(beside[a]) < length:
+            if arms[a].fingers is not None:
+                found[a] = _grips(arms[a], points, places, radius, run, shown, cameras)
             moves[a, run] = median_filter(found[a], 5, mode="nearest")
     out = list(frames)
     told = []
@@ -284,12 +322,101 @@ def reach(
             goals = shoulder + longer * (now - shoulder) @ turn.T
             told.append(abs(total[t]))
             out[t] = _moved(out[t], index, now, goals, turn, arm.share)
+        if arm.fingers is not None:
+            _hold(out, arm, arm.fingers, known, before, after, parts, places, radius)
     if told:
         logger.info(
             f"Hands moved by {np.mean(told) / length:.2f} times the size of the object "
             f"on average to touch it, {np.max(told) / length:.2f} at most"
         )
     return out
+
+
+def _grips(
+    arm: Arm,
+    points: list[np.ndarray],
+    places: np.ndarray,
+    radius: float,
+    run: np.ndarray,
+    shown: bool,
+    cameras: Cameras,
+) -> np.ndarray:
+    """(R,) how far to take a hand from the camera, in some frames, for its fingers to lie
+    on the object that it holds as they are: bent as little as possible. If the picture
+    shows (``shown``) that nothing is in front of the object, the hand is not."""
+    assert arm.fingers is not None
+    steps = np.arange(-1.5, 1.51, 0.1) * 2 * radius
+    costs = np.empty((len(run), len(steps)))
+    for k, t in enumerate(run):
+        ray = places[t] - cameras.eyes[t]
+        ray /= np.linalg.norm(ray)
+        now = points[t][arm.index]
+        for i, step in enumerate(steps):
+            costs[k, i] = close(now, arm.fingers, places[t] - step * ray, radius)[1]
+        away = now[arm.hand] - places[t]
+        along = away @ ray
+        inside = np.linalg.norm(away - along[:, None] * ray, axis=1) < 0.9 * radius
+        if shown and inside.mean() > 0.5:
+            front = along[inside] + steps[:, None] < 0
+            costs[k] += front.mean(axis=1) / GAP**2
+    costs += GRIP * (steps / radius) ** 2
+    # The frames next to it tell too.
+    near = np.abs(run[:, None] - run) <= 2
+    return steps[(near @ costs).argmin(axis=1)]
+
+
+def _hold(
+    frames: list[Gaussians],
+    arm: Arm,
+    fingers: Fingers,
+    known: np.ndarray,
+    before: np.ndarray,
+    after: np.ndarray,
+    parts: np.ndarray,
+    places: np.ndarray,
+    radius: float,
+) -> None:
+    """Bend the fingers of a hand, in place, to lie on the object where it holds it.
+
+    Args:
+        known: (K,) the frames where it does.
+        before, after, parts: (T,), (T,) and (2, T) which of them are next to each frame,
+            and how much of them stays there.
+    """
+
+    def now(t: int) -> np.ndarray:
+        return frames[t].positions.double().cpu().numpy()[arm.index]
+
+    spins = np.stack([close(now(t), fingers, places[t], radius)[0] for t in known])
+    for run in np.split(np.arange(len(known)), np.flatnonzero(np.diff(known) > 1) + 1):
+        spins[run] = median_filter(spins[run], (5, 1, 1), mode="nearest")
+    index = torch.from_numpy(arm.index)
+    for t, frame in enumerate(frames):
+        spin = parts[0, t] * spins[before[t]] + parts[1, t] * spins[after[t]]
+        if not spin.any():
+            continue
+        points = now(t)
+        moved, turned = bend(points, fingers, spin)
+        frames[t] = _placed_at(frame, index, moved, turned)
+    told = np.degrees(np.linalg.norm(spins, axis=2))
+    logger.info(
+        f"Fingers bent by {told.mean():.0f} degrees more or less at each joint, on "
+        f"average, to lie on the object, {told.max():.0f} at most"
+    )
+
+
+def _placed_at(
+    frame: Gaussians, index: torch.Tensor, goals: np.ndarray, turned: np.ndarray
+) -> Gaussians:
+    """A frame with some Gaussians moved to (N, 3) goals, turned by (N, 3, 3)."""
+    device, kind = frame.positions.device, frame.positions.dtype
+    index = index.to(device)
+    places, quaternions = frame.positions.clone(), frame.rotations.clone()
+    places[index] = torch.from_numpy(goals).to(device, kind)
+    turns = Rotation.from_matrix(turned).as_quat()[:, [3, 0, 1, 2]]
+    turns = torch.from_numpy(turns).to(device, kind)
+    quaternions[index] = _quaternion_multiply(turns, quaternions[index])
+    return replace(frame, positions=places, rotations=quaternions)
 
 
 def _moved(
@@ -301,17 +428,12 @@ def _moved(
     share: np.ndarray,
 ) -> Gaussians:
     """A frame with some Gaussians moved to (N, 3) goals and turned, by (N,) shares."""
-    device, kind = frame.positions.device, frame.positions.dtype
-    index = index.to(device)
-    places, quaternions = frame.positions.clone(), frame.rotations.clone()
-    goals = now + share[:, None] * (goals - now)
-    places[index] = torch.from_numpy(goals).to(device, kind)
     turns = Rotation.from_rotvec(
         share[:, None] * Rotation.from_matrix(turn).as_rotvec()
-    ).as_quat()[:, [3, 0, 1, 2]]
-    turns = torch.from_numpy(turns).to(device, kind)
-    quaternions[index] = _quaternion_multiply(turns, quaternions[index])
-    return replace(frame, positions=places, rotations=quaternions)
+    )
+    return _placed_at(
+        frame, index, now + share[:, None] * (goals - now), turns.as_matrix()
+    )
 
 
 def _without_clothes(

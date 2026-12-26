@@ -1,0 +1,502 @@
+"""The fingers of a model of the body, laid on those of an asset, and closed on a ball.
+
+The body lies on the asset within a centimeter or two, which is the width of a finger: a
+finger of the asset would be tied to the skin of the next one. So the hand of the body is
+first laid on the hand of the asset, bone by bone, in the frame that shows its pose. Then
+each finger bends as that of the body does.
+
+A model of the body is a few degrees off, a finger then floats over the ball that it holds,
+or goes through it. Where the ball is held, each finger bends a bit more, or less, to lie on
+it.
+"""
+
+import logging
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import sparse
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+logger = logging.getLogger("actionmeshv2")
+
+FEWEST = 3  # points of the skin of a bone, under which it is left out
+FINGERS = 4  # at least, that leave from the same bone: a hand
+SAMPLES = 2500  # points on the skin of a hand
+STEPS = 30  # to lay a hand on another
+# What does not match, and how far to look for the hand, in meters for a person of 1.7 m
+FAR, NEAR, AROUND = 0.025, 0.007, 0.09
+TURN, SHIFT, GROW = np.radians(15), 0.05, 0.1  # how far off the body may be
+START, TRIED = 0.02, 4  # other places to start from, a finger wide; how many are kept
+BACK, KEPT = 8.0, 0.5  # frames; share of the fix of the asset frame that stays after it
+# To close a finger: the largest turn of a joint that is tried, and a usual one, in degrees;
+# the gap that matters and the one that is too large to close, in radii of the ball; share of
+# a finger that may be in it; points of each bone that are looked at
+LARGE, LOT, GAP, LOOSE, SKIN, FEW = 32, 12.0, 0.06, 0.3, 0.1, 40
+
+
+@dataclass
+class Hand:
+    """The bones of a hand.
+
+    Attributes:
+        bones: (B,) their labels; the first one is that of the palm, and each comes after
+            the one that it hangs on.
+        parents: (B,) which of them it hangs on, -1 for the palm.
+        weights: (V, B) how much each point of the skin of the body goes with them.
+    """
+
+    bones: np.ndarray
+    parents: np.ndarray
+    weights: np.ndarray
+
+    @property
+    def fingers(self) -> list[list[int]]:
+        """The bones of each finger (which of ``bones``), from the palm on."""
+        out = []
+        for k in np.flatnonzero(self.parents == 0):
+            finger = [int(k)]
+            for j in range(k + 1, len(self.bones)):
+                if self.parents[j] in finger:
+                    finger.append(j)
+            out.append(finger)
+        return out
+
+
+def find_hands(
+    bones: np.ndarray, parents: np.ndarray, arms: np.ndarray, links: sparse.csr_matrix
+) -> list[Hand]:
+    """The hands of a body: where the bones of an arm branch into fingers.
+
+    Args:
+        bones: (V,) the bone that each point of the skin goes with the most.
+        parents: (J,) the bone that each bone hangs on, itself or -1 for the first.
+        arms: (V,) how much each point belongs to an arm.
+        links: (V, V) ones where points are close along the skin.
+    """
+    counts = np.bincount(bones, minlength=len(parents))
+    in_arm = np.bincount(bones, arms, minlength=len(parents)) > 0.5 * counts
+    above = {}
+    for k in np.flatnonzero((counts >= FEWEST) & in_arm):
+        up = parents[k]
+        while up >= 0 and counts[up] < FEWEST and parents[up] != up:
+            up = parents[up]
+        above[int(k)] = int(up)
+    out = []
+    for palm in above:
+        # Fingers have several bones; others only help the skin to twist.
+        single = [
+            k for k, up in above.items() if up == palm and k not in above.values()
+        ]
+        if sum(up == palm for up in above.values()) - len(single) < FINGERS:
+            continue
+        labels, hung = [palm], [-1]
+        for k in labels:  # grows
+            for j, up in above.items():
+                if up == k and j != k and j not in single:
+                    labels.append(j)
+                    hung.append(labels.index(k))
+        own = np.where(np.isin(bones, single), palm, bones)
+        ones = (own[:, None] == np.array(labels)).astype(float)
+        smooth = links @ ones / np.asarray(links.sum(axis=1))
+        out.append(Hand(np.array(labels), np.array(hung), (ones + smooth) / 2))
+    return out
+
+
+def lay_hands(
+    skin: np.ndarray,
+    faces: np.ndarray,
+    hands: list[Hand],
+    solid: np.ndarray,
+    asset_frame: int,
+) -> np.ndarray:
+    """(T, V, 3) the skin of a body, its hands laid on those of the asset in the frame
+    that shows its pose, and posed as before in the others.
+
+    Args:
+        skin, faces: (T, V, 3) and (F, 3) the body, about in place.
+        hands: See ``find_hands``.
+        solid: (N, 3) points of the asset.
+    """
+    rest = skin[asset_frame]
+    unit = np.ptp(solid[:, 1]) / 1.7
+    out = skin.copy()
+    for hand in hands:
+        fit = _fit(rest, faces, hand, solid, unit)
+        if fit is None:
+            continue
+        for t, vertices in enumerate(skin):
+            kept = max(1 - abs(t - asset_frame) / BACK, 0)
+            out[t] += fit.change(rest, vertices, KEPT + (1 - KEPT) * kept)
+    return out
+
+
+@dataclass
+class _Fit:
+    """How the hand of a body is laid on another one.
+
+    Attributes:
+        hand: Its bones.
+        joints: (B, 3) where they turn, on the body as it was.
+        turns, places, size: (B, 3, 3), (B, 3) how they are turned, where the joints are
+            then, and how much larger the hand is.
+    """
+
+    hand: Hand
+    joints: np.ndarray
+    turns: np.ndarray
+    places: np.ndarray
+    size: float
+
+    def change(self, rest: np.ndarray, skin: np.ndarray, kept: float) -> np.ndarray:
+        """(V, 3) what to add to the skin of a frame.
+
+        Args:
+            rest, skin: (V, 3) the body in the frame of the asset, and there.
+            kept: Share of the turns of the fingers that stays: with 1, they turn as much
+                as those of the body from the frame of the asset on; with 0, they are
+                posed as those of the body.
+        """
+        hand = self.hand
+        joints = _joints(skin, hand)
+        turned = np.stack([_turn(rest, skin, hand, k) for k in range(len(joints))])
+        palm = turned[0]
+        places = np.empty_like(joints)
+        places[0] = joints[0] + palm @ (self.places[0] - self.joints[0])
+        now = np.empty_like(turned)
+        out = np.zeros_like(skin)
+        for k, up in enumerate(hand.parents):
+            fix = Rotation.from_matrix(self.turns[0].T @ self.turns[k])
+            fix = Rotation.from_rotvec(kept * fix.as_rotvec()).as_matrix()
+            # In the palm, which is laid on the other one.
+            now[k] = palm @ self.turns[0] @ (palm.T @ turned[k]) @ fix
+            if up >= 0:
+                bone = self.turns[up].T @ (self.places[k] - self.places[up])
+                places[k] = places[up] + now[up] @ bone
+            some = np.flatnonzero(hand.weights[:, k])
+            points = (skin[some] - joints[k]) @ turned[k]
+            points = self.size * points @ now[k].T + places[k]
+            out[some] += hand.weights[some, k, None] * (points - skin[some])
+        return out
+
+
+def _joints(skin: np.ndarray, hand: Hand) -> np.ndarray:
+    """(B, 3) where each bone turns: in the middle of the skin that it shares with the one
+    it hangs on; for the palm, of that it shares with the forearm."""
+    out = []
+    for k, up in enumerate(hand.parents):
+        own = hand.weights[:, k]
+        other = 1 - hand.weights.sum(axis=1) if up < 0 else hand.weights[:, up]
+        shared = own * other * (own > 0)
+        if shared.sum() <= 0:
+            shared = own
+        out.append(shared @ skin / shared.sum())
+    return np.array(out)
+
+
+def _turn(rest: np.ndarray, skin: np.ndarray, hand: Hand, k: int) -> np.ndarray:
+    """How a bone turns from a frame to another."""
+    some = np.flatnonzero(hand.weights[:, k] > 0.5)
+    a, b = rest[some], skin[some]
+    u, _, vt = np.linalg.svd((b - b.mean(axis=0)).T @ (a - a.mean(axis=0)))
+    u[:, 2] *= np.linalg.det(u @ vt)
+    return u @ vt
+
+
+def _fit(
+    rest: np.ndarray, faces: np.ndarray, hand: Hand, solid: np.ndarray, unit: float
+) -> _Fit | None:
+    """Lay a hand of the body on the points of the asset, from several places."""
+    whole = hand.weights.sum(axis=1)
+    # Points all over it, as the vertices may be far apart.
+    corners = faces[whole[faces].min(axis=1) > 0.5]
+    a, b, c = (rest[corners[:, i]] for i in range(3))
+    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    rng = np.random.default_rng(0)
+    chosen = corners[rng.choice(len(corners), SAMPLES, p=areas / areas.sum())]
+    parts = rng.dirichlet(np.ones(3), SAMPLES)
+    points = np.einsum("nc,nci->ni", parts, rest[chosen])
+    weights = np.einsum("nc,ncb->nb", parts, hand.weights[chosen])
+    weights /= weights.sum(axis=1, keepdims=True)
+
+    others = cKDTree(rest[whole <= 0.5]).query(solid)[0]
+
+    def beside(hand_points: np.ndarray, far: float) -> np.ndarray:
+        away = cKDTree(hand_points).query(solid)[0]
+        return solid[(away < far * unit) & (away < others + START * unit)]
+
+    target = beside(points, AROUND)
+    if len(target) < 50:
+        logger.warning("A hand of the asset is not found, its fingers are left")
+        return None
+    joints = _joints(rest, hand)
+    # From one or two fingers beside, longer or shorter: the whole hand first, then all
+    # the bones from the best places.
+    knuckles = np.array([joints[f[0]] for f in hand.fingers])
+    across = np.linalg.svd(knuckles - knuckles.mean(axis=0))[2][0]
+    along = knuckles.mean(axis=0) - joints[0]
+    along /= np.linalg.norm(along)
+    starts = [
+        (i * across + j * along) * START * unit
+        for i in range(-3, 4)
+        for j in range(-3, 4)
+    ]
+    some = slice(None, None, 8)
+    fits = [
+        _descend(points[some], weights[some], joints, hand, target, unit, x, True)
+        for x in starts
+    ]
+    fits.sort(key=lambda x: x[0])
+    best = []
+    for _, turns, places, size in fits:
+        # Not twice the same.
+        shift = places[0] - joints[0]
+        if all(np.linalg.norm(shift - x) > START * unit / 2 for x in best):
+            best.append(shift)
+        if len(best) == TRIED:
+            break
+    # The target of all: what is around each of them.
+    around = np.concatenate([points + x for x in best])
+    target = beside(around, FAR)
+    fits = [_descend(points, weights, joints, hand, target, unit, x) for x in best]
+    cost, turns, places, size = min(fits, key=lambda x: x[0])
+    before = np.median(cKDTree(points).query(target)[0])
+    moved = _posed(points, weights, joints, turns, places, size)
+    after = np.median(cKDTree(moved).query(target)[0])
+    logger.info(
+        f"A hand of the body lies {1000 * after / unit:.0f} mm from that of the asset, "
+        f"{1000 * before / unit:.0f} mm before (for a person of 1.7 m)"
+    )
+    return _Fit(hand, joints, turns, places, size)
+
+
+def _posed(
+    points: np.ndarray,
+    weights: np.ndarray,
+    joints: np.ndarray,
+    turns: np.ndarray,
+    places: np.ndarray,
+    size: float,
+) -> np.ndarray:
+    """(N, 3) points that go with bones, by (N, B) weights."""
+    each = np.einsum("bij,nbj->nbi", turns, points[:, None] - joints)
+    return np.einsum("nb,nbi->ni", weights, size * each + places)
+
+
+def _descend(
+    points: np.ndarray,
+    weights: np.ndarray,
+    joints: np.ndarray,
+    hand: Hand,
+    target: np.ndarray,
+    unit: float,
+    start: np.ndarray,
+    whole: bool = False,
+) -> tuple[float, np.ndarray, np.ndarray, float]:
+    """Gauss-Newton on the turns of all bones (or of the whole hand), the place of the
+    palm and its size: how far off it stays, and these."""
+    count = len(joints)
+    # Which bones each one takes with it.
+    under = np.eye(count)
+    for k in range(count - 1, 0, -1):
+        under[hand.parents[k]] += under[k]
+    under = np.minimum(under, 1)
+    carried = weights @ under.T  # (N, B) how much each bone takes each point
+    turns, places, size = np.tile(np.eye(3), (count, 1, 1)), joints + start, 1.0
+    tree = cKDTree(target)
+    cost = np.inf
+    for step in range(STEPS // 2 if whole else STEPS):
+        soft = unit * max(FAR * 0.85**step, NEAR)
+        moved = _posed(points, weights, joints, turns, places, size)
+        to = tree.query(moved)[1]
+        of = cKDTree(moved).query(target)[1]
+        index = np.concatenate([np.arange(len(points)), of])
+        gaps = np.concatenate([target[to] - moved, target - moved[of]])
+        share = np.r_[np.ones(len(points)) / len(points), np.ones(len(of)) / len(of)]
+        square = (gaps**2).sum(axis=1)
+        lost = share @ (square / (square + soft**2))
+        trust = share * (soft**2 / (square + soft**2)) ** 2 / soft**2
+        # Turns of all bones, then the place of the palm, and the size.
+        slopes = np.zeros((len(index), 3, 3 * count + 4))
+        here = moved[index]
+        arms = here[:, None] - places  # (M, B, 3)
+        for i, (j, k) in enumerate(((1, 2), (2, 0), (0, 1))):
+            # The cross product of an axis with the arm.
+            slopes[:, j, i : 3 * count : 3] = -arms[..., k] * carried[index]
+            slopes[:, k, i : 3 * count : 3] = arms[..., j] * carried[index]
+        slopes[:, :, 3 * count : 3 * count + 3] = np.eye(3)
+        slopes[:, :, -1] = here - places[0]
+        flat = slopes.reshape(-1, slopes.shape[2])
+        square_ = flat.T @ (flat * np.repeat(trust, 3)[:, None])
+        right = flat.T @ (gaps * trust[:, None]).ravel()
+        # Rather as it was.
+        stiff = np.zeros(3 * count + 4)
+        off = np.zeros(3 * count + 4)
+        for k, up in enumerate(hand.parents):
+            local = turns[k] if up < 0 else turns[k] @ turns[up].T
+            off[3 * k : 3 * k + 3] = Rotation.from_matrix(local).as_rotvec()
+        off[-4:] = [*(places[0] - joints[0]), np.log(size)]
+        stiff[: 3 * count] = 1 / TURN**2
+        stiff[-4:-1], stiff[-1] = 1 / (SHIFT * unit) ** 2, 1 / GROW**2
+        weak = 0.02
+        cost = lost + weak * float(stiff @ off**2) / 2
+        if whole or step < STEPS // 4:
+            stiff[3 : 3 * count] *= 1e4  # the whole hand first
+        square_ += weak * np.diag(stiff)
+        change = np.linalg.solve(square_, right - weak * stiff * off)
+        spins = under.T @ change[: 3 * count].reshape(-1, 3)
+        length = np.linalg.norm(spins, axis=1).max()
+        spins *= min(1, 0.3 / max(length, 1e-9))
+        turns = Rotation.from_rotvec(spins).as_matrix() @ turns
+        size *= np.exp(np.clip(change[-1], -0.05, 0.05))
+        root = places[0] + change[-4:-1]
+        places = places.copy()
+        places[0] = root
+        for k, up in enumerate(hand.parents[1:], 1):
+            places[k] = places[up] + size * turns[up] @ (joints[k] - joints[up])
+    return cost, turns, places, size
+
+
+@dataclass
+class Fingers:
+    """The fingers of an arm of the asset.
+
+    Attributes:
+        rest: (N, 3) the points of the arm, in the frame of the asset.
+        palm: (N,) booleans: which are on the palm.
+        bones: For each finger, for each of its bones from the palm on, (N,) booleans:
+            which are on it, and (3,) where it turns, in the frame of the asset.
+    """
+
+    rest: np.ndarray
+    palm: np.ndarray
+    bones: list[list[tuple[np.ndarray, np.ndarray]]]
+
+
+def find_fingers(
+    hands: list[Hand], skin: np.ndarray, nearest: np.ndarray, rest: np.ndarray
+) -> Fingers | None:
+    """The fingers of the arm of an asset, from the skin next to its points.
+
+    Args:
+        hands: Those of the body.
+        skin: (V, 3) that of the body in the frame of the asset, hands laid on it.
+        nearest: (N,) the point of the skin next to each point.
+        rest: (N, 3) the points.
+    """
+    for hand in hands:
+        weights = hand.weights[nearest]
+        labels = np.where(weights.sum(axis=1) > 0.5, weights.argmax(axis=1), -1)
+        if (labels == 0).sum() < FEWEST:
+            continue
+        joints = _joints(skin, hand)
+        bones = [[(labels == k, joints[k]) for k in finger] for finger in hand.fingers]
+        return Fingers(rest, labels == 0, bones)
+    return None
+
+
+def close(
+    points: np.ndarray, fingers: Fingers, center: np.ndarray, radius: float
+) -> tuple[np.ndarray, float]:
+    """How much to bend each finger for it to lie on a ball, (F, 3) the turn of each of its
+    joints in the frame of the asset, and what is left: how badly the hand holds the ball.
+
+    Args:
+        points: (N, 3) those of the arm in a frame.
+        center, radius: The ball.
+    """
+    tried = np.arange(-LARGE, LARGE + 1, LARGE / 8)
+    palm, _ = _carried(points, fingers, fingers.palm)
+    out = np.zeros((len(fingers.bones), 3))
+    # The palm may be off the ball, not in it.
+    away = np.linalg.norm(points[fingers.palm] - center, axis=1)
+    left = min(np.quantile(away, SKIN) / radius - 1, 0) ** 2 / GAP**2
+    for f, finger in enumerate(fingers.bones):
+        bones = _placed(points, fingers, finger)
+        axis = _hinge(points, bones, center)
+        angles = tried if axis is not None else np.zeros(1)
+        spin = np.zeros(3) if axis is None else axis
+        costs = (angles / LOT) ** 2
+        few = [points[own][:: max(own.sum() // FEW, 1)] for own, _ in bones]
+        for i, angle in enumerate(np.radians(angles)):
+            for k, (_, turn, move) in enumerate(_bent(bones, angle * spin)):
+                away = np.linalg.norm(few[k] @ turn.T + move - center, axis=1)
+                gap = np.quantile(away, SKIN) / radius - 1
+                if k < len(bones) - 2 and gap > 0:
+                    continue  # only its end needs to touch
+                costs[i] += (min(gap, LOOSE) / GAP) ** 2
+        out[f] = np.radians(angles[costs.argmin()]) * spin @ palm
+        left += costs.min() / len(fingers.bones)
+    return out, left
+
+
+def bend(
+    points: np.ndarray, fingers: Fingers, turns: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """(N, 3) the points of an arm, its fingers bent by the (F, 3) turns of ``close``, and
+    (N, 3, 3) how they turn."""
+    palm, _ = _carried(points, fingers, fingers.palm)
+    out, turned = points.copy(), np.tile(np.eye(3), (len(points), 1, 1))
+    for finger, spin in zip(fingers.bones, turns, strict=True):
+        bones = _placed(points, fingers, finger)
+        for own, turn, move in _bent(bones, palm @ spin):
+            out[own] = points[own] @ turn.T + move
+            turned[own] = turn
+    return out, turned
+
+
+def _carried(
+    points: np.ndarray, fingers: Fingers, own: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """How a bone moves from the frame of the asset."""
+    a, b = fingers.rest[own], points[own]
+    u, _, vt = np.linalg.svd((b - b.mean(axis=0)).T @ (a - a.mean(axis=0)))
+    u[:, 2] *= np.linalg.det(u @ vt)
+    turn = u @ vt
+    return turn, b.mean(axis=0) - turn @ a.mean(axis=0)
+
+
+def _placed(
+    points: np.ndarray, fingers: Fingers, finger: list[tuple[np.ndarray, np.ndarray]]
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The bones of a finger that have points, and where they turn in a frame: the bone
+    before takes the joint with it."""
+    out, before = [], fingers.palm
+    for own, joint in finger:
+        if own.sum() < FEWEST:
+            continue
+        turn, move = _carried(points, fingers, before)
+        out.append((own, turn @ joint + move))
+        before = own
+    return out
+
+
+def _hinge(
+    points: np.ndarray,
+    bones: list[tuple[np.ndarray, np.ndarray]],
+    center: np.ndarray,
+) -> np.ndarray | None:
+    """The axis about which a finger bends towards a ball."""
+    if not bones:
+        return None
+    start = bones[0][1]
+    along = points[bones[-1][0]].mean(axis=0) - start
+    to = center - start
+    axis = np.cross(along, to)
+    size = np.linalg.norm(axis)
+    if size < 0.3 * np.linalg.norm(along) * np.linalg.norm(to):
+        return None
+    return axis / size
+
+
+def _bent(bones: list[tuple[np.ndarray, np.ndarray]], spin: np.ndarray):
+    """For each bone of a finger, its points, and the turn and the move that take them
+    when each joint turns by ``spin``."""
+    turn, move = np.eye(3), np.zeros(3)
+    each = Rotation.from_rotvec(spin).as_matrix()
+    for own, joint in bones:
+        # About a joint that the bones before have moved.
+        place = turn @ joint + move
+        turn = each @ turn
+        move = place - turn @ joint
+        yield own, turn, move

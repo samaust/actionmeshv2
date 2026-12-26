@@ -150,8 +150,12 @@ orientation, place and size.
   pixels. Any model with a fixed mesh does, e.g.
   [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body). Such a model does not know how far the
   object is, so the arm is then turned at the shoulder until the hand touches the object it holds. The
-  trunk, the head and the legs keep the motion of ActionMeshV2, and the fingers the shape they have in
-  the splat.
+  trunk, the head and the legs keep the motion of ActionMeshV2.
+- **Fingers.** Two more fields in this file pose them one by one: `bones` (V,), the bone that each vertex
+  goes with the most (the largest of its skinning weights), and `parents` (J,), the bone that each bone
+  hangs on. The hand of the body is laid on that of the splat bone by bone, so that no finger is tied to
+  the next one, and where a ball is held, each finger bends a bit more or less to lie on it. Without
+  them, the fingers go with the skin that is next to them, maybe that of another finger.
 - The object must be seen in the first frame.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
@@ -221,6 +225,21 @@ stand-in for the model of the body (the true one, its arms turned by 5 to 10 deg
 distance), 5 cm. Turning the arm to touch the ball helps if the body is misplaced in depth (arms 15 cm too
 near: from 17 to 9 cm), but costs 2 cm where the arms were right already (from 4 to 6 cm).
 
+Fingers, on the same dribble, where they are relaxed when free and lie on the ball during the holds. The
+stand-in for the model of the body has fingers 8 degrees off or so, and hands off by some centimeters.
+Average of 6 such bodies during the holds, the hands put right sideways as the video does:
+
+| | Fingers off by | Their shape alone | Inside the ball | Fingertips from the ball |
+|---|---|---|---|---|
+| `--body` without `bones` | 5.0 cm | 2.3 cm | 10% | 2.1 cm |
+| With `bones` and `parents` | 2.6 cm | 1.4 cm | 2% | 0.4 cm |
+
+With the correction by the video itself (one of these bodies, small pictures), the shape is as good (from
+1.9 to 1.1 cm, from 19% to 3% inside the ball), but not the place: 4.9 cm off, 5.1 before, as the hand
+stays 4 cm too far from the camera. If the fingers of the body are right, bending them costs 0.7 cm. Of 24
+hands laid on the splat, 23 have 94% or more of their points tied to the right finger (48% on average
+before), one 73%. This has not been tried on a real video yet.
+
 The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. The rotations of
 this table are from the colors of the ball, and in one of the 8 flights the spin was 35 degrees off. With
 its lines instead, as now, tried on the tracking alone (with the true camera and motion), they are 2 / 1
@@ -247,7 +266,7 @@ Without `--body`, the hands were on the inner side of the ball, towards the play
 and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. With it, while a
 hand holds the ball, its middle is 8 cm outwards of that of the ball and 11 cm behind, and its skin 2 cm
 from the ball. The forearm goes behind the ball and the fingertips show past its outer edge, as in the
-video. The fingers are still not posed one by one: they do not close on the ball as they should.
+video. This was without `bones`: the fingers do not close on the ball as they should.
 
 The whole command takes about 13 minutes there, 5 of them to follow the ball, after ViPE (9 minutes for
 the 365 frames of the clip) and SAM 3D Body (1 minute for the 96 frames).

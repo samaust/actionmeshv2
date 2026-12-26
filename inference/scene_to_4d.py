@@ -81,7 +81,7 @@ def _parser() -> argparse.ArgumentParser:
     video.add_argument(
         "--body",
         help="NPZ file of a model of the human body for the same video, for the arms of a "
-        "person that an object hides (see README)",
+        "person that an object hides, and their fingers (see README)",
     )
     video.add_argument("--start_frame", type=int, default=0, help="First frame")
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
