@@ -148,7 +148,10 @@ orientation, place and size.
   `vertices` (T, V, 3) in the frame of the camera (x right, y down, z away), `faces` (F, 3), `arms` (V,)
   the share of each vertex that is an arm (from the skinning weights), `focals` (T,) and `center` (2,) in
   pixels. Any model with a fixed mesh does, e.g.
-  [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body).
+  [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body). Such a model does not know how far the
+  object is, so the arm is then turned at the shoulder until the hand touches the object it holds. The
+  trunk, the head and the legs keep the motion of ActionMeshV2, and the fingers the shape they have in
+  the splat.
 - The object must be seen in the first frame.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
@@ -215,7 +218,8 @@ true motion with a drift of 10 cm in depth, and ViPE by the true camera with err
 With `--body`: if ActionMeshV2 folds the forearm by 75 degrees whenever it holds the ball, the hand is 28
 cm off during the holds, still 13 cm after the correction with the video, which does not see it. With a
 stand-in for the model of the body (the true one, its arms turned by 5 to 10 degrees, of another size and
-distance), 5 cm. This has not been tried on a real video yet.
+distance), 5 cm. Turning the arm to touch the ball helps if the body is misplaced in depth (arms 15 cm too
+near: from 17 to 9 cm), but costs 2 cm where the arms were right already (from 4 to 6 cm).
 
 The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. The rotations of
 this table are from the colors of the ball, and in one of the 8 flights the spin was 35 degrees off. With
@@ -223,25 +227,30 @@ its lines instead, as now, tried on the tracking alone (with the true camera and
 degrees off, but for the last frame, just caught, which is 160 degrees off.
 
 On a real dribble ([a stock clip](https://www.pexels.com/video/5586698/), not included: the first 96
-frames, 720 x 1280, camera on the move, 1 frame out of 4.4 missing), with ActionMeshV2, ViPE, and masks
-from SAM 2, on an A40. No 3D truth is known, so against the video itself:
+frames, 720 x 1280, camera on the move, 1 frame out of 4.4 missing), with ActionMeshV2, ViPE,
+SAM 3D Body for `--body`, and masks from SAM 2, on an A40. No 3D truth is known, so against the video itself:
 
 | | |
 |---|---|
-| Middle of the ball | 3 pixels off on average, 21 at most, for a radius of 57 |
+| Middle of the ball | 3 pixels off on average, 26 at most, for a radius of 57 |
 | Size of the ball | 6% too small on average |
-| Rotation of the ball, where it can be measured | 3 degrees off on average, 8 at most |
-| Bounces | at frames 14.4, 46.3 and 75.2; seen on the ground around 14-15, 45-46 and 75-76 |
-| Outline of the player | 89% of overlap, 88% at least |
+| Rotation of the ball, where it can be measured | 2 degrees off on average, 8 at most |
+| Bounces | at frames 14.4, 46.3 and 75.3; seen on the ground around 14-15, 45-46 and 75-76 |
+| Outline of the player | 90% of overlap, 89% at least |
 
 It spins by about 15 degrees per frame after each bounce, as in the video. The splat of the player comes
 from one picture (frame 51, both hands visible, with TripoSplat). That of the ball could not: its back
 side was wrong, and nothing was found to match. It was made from all the frames instead, on a sphere, so
-its rotations are not measured independently of it. The hands are the weakest part: fingers do not always
-close on the ball, and bits of them float below in some frames.
+its rotations are not measured independently of it.
 
-The whole command takes about 11 minutes there, 5 of them to follow the ball, after ViPE (9 minutes for
-the 365 frames of the clip).
+Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
+and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. With it, while a
+hand holds the ball, its middle is 8 cm outwards of that of the ball and 11 cm behind, and its skin 2 cm
+from the ball. The forearm goes behind the ball and the fingertips show past its outer edge, as in the
+video. The fingers are still not posed one by one: they do not close on the ball as they should.
+
+The whole command takes about 13 minutes there, 5 of them to follow the ball, after ViPE (9 minutes for
+the 365 frames of the clip) and SAM 3D Body (1 minute for the 96 frames).
 
 The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
 nodes each), and `scene.json`: the camera and the place of each object at every frame, when it is held,
