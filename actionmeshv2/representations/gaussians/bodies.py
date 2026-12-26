@@ -23,6 +23,8 @@ from actionmeshv2.representations.gaussians.gaussians import (
     Gaussians,
 )
 from scipy import sparse
+from scipy.ndimage import median_filter
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
@@ -32,6 +34,15 @@ NEAREST = 4  # points of the skin that a Gaussian is tied to
 RINGS = 2  # of neighbors around a point of the skin, which tell how it turns
 STEPS = 30  # to place the body on the asset
 STILL = 0.05  # share of an arm in a point, under which it belongs to the trunk
+SOME, AROUND = 24, 32  # frames, and neighbors, that tell clothes from an arm
+APART = 0.04  # heights between an arm and the trunk that tell with which a point goes
+HAND = 0.75  # of the length of an arm, from where on it is the hand
+# Share of an object that a hand behind it may seem to hide; share of this hand that may be
+# in it, as fingers are soft
+COVERED, TOUCH = 0.12, 0.2
+# To reach an object: weight of the move (rather a small one), frames that it takes, and to
+# come back, and how much longer an arm may get
+RATHER, FADE, LONGER = 0.05, 5.0, 1.15
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
 
@@ -53,6 +64,20 @@ class BodyMotion:
     arms: np.ndarray
     focals: np.ndarray
     center: np.ndarray
+
+
+@dataclass
+class Arm:
+    """The Gaussians of an arm.
+
+    Attributes:
+        index, share: (N,) which ones, and how much they belong to it, up to 1.
+        hand: (N,) booleans: those of the hand.
+    """
+
+    index: np.ndarray
+    share: np.ndarray
+    hand: np.ndarray
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -77,8 +102,9 @@ def follow_arms(
     body: BodyMotion,
     cameras: Cameras,
     asset_frame: int = 0,
-) -> tuple[list[Gaussians], np.ndarray, np.ndarray]:
-    """The same Gaussians, their arms moved as those of a body, and the nodes with them.
+) -> tuple[list[Gaussians], np.ndarray, np.ndarray, list[Arm]]:
+    """The same Gaussians, their arms moved as those of a body, the nodes with them, and
+    which Gaussians these arms are.
 
     Args:
         frames: (T,) the same Gaussians at every frame.
@@ -114,6 +140,7 @@ def follow_arms(
     new_rotations = _between(rotations, turned, ties.arms)
 
     ties = _Ties(skin[asset_frame], body.arms, centers)
+    ties.arms = _without_clothes(frames, ties, skin, turns, positions, asset_frame)
     out = []
     changes = []
     chosen = np.flatnonzero(ties.arms > 0)
@@ -150,7 +177,186 @@ def follow_arms(
         out,
         new_positions.astype(positions.dtype),
         new_rotations.astype(rotations.dtype),
+        _arms(skin[asset_frame], body, links, ties),
     )
+
+
+def _arms(
+    skin: np.ndarray, body: BodyMotion, links: sparse.csr_matrix, ties: "_Ties"
+) -> list[Arm]:
+    """The Gaussians of each arm, from the skin that they are tied to."""
+    limbs = np.flatnonzero(body.arms > 0.5)
+    count, parts = connected_components(links[limbs][:, limbs], directed=False)
+    out = []
+    for k in range(count):
+        limb = limbs[parts == k]
+        if len(limb) < 0.1 * len(limbs):
+            continue
+        # From where it leaves the trunk to the end of the fingers.
+        top = skin[limb[body.arms[limb] < 0.9]].mean(axis=0)
+        away = np.linalg.norm(skin - top, axis=1)
+        inside, hand = np.zeros((2, len(skin)), bool)
+        inside[limb] = True
+        hand[limb] = away[limb] > HAND * away[limb].max()
+        nearest = ties.near[:, 0]
+        index = np.flatnonzero(inside[nearest] & (ties.arms > 0))
+        out.append(Arm(index, ties.arms[index], hand[nearest[index]]))
+    return out
+
+
+def reach(
+    frames: list[Gaussians],
+    arms: list[Arm],
+    places: np.ndarray,
+    length: float,
+    held: np.ndarray,
+    covered: np.ndarray,
+    cameras: Cameras,
+) -> list[Gaussians]:
+    """The same Gaussians, the arms turned about the shoulders for the hands to touch the
+    round object that they hold. A body seen from one side has its arms in the right
+    direction, but not so well at the right distance; a ball that bounces is better known.
+
+    Args:
+        arms: See ``follow_arms``.
+        places, length: (T, 3) the middle of the object, and its size.
+        held: (T,) booleans: where something holds it.
+        covered: (T,) the part of it that the others hide: if hardly any, the hand is
+            behind it.
+    """
+    count, radius = len(frames), length / 2
+    moves = np.full((len(arms), count), np.nan)
+    solid = [(f.opacities > SOLID).cpu().numpy() for f in frames[:1]][0]
+    runs = np.split(np.arange(count), np.flatnonzero(np.diff(held)) + 1)
+    points = [f.positions.double().cpu().numpy() for f in frames]
+    steps = np.linspace(-1.5, 1.5, 61) * length
+    for run in runs:
+        if not held[run[0]]:
+            continue
+        shown = np.median(covered[run]) < COVERED
+        found = np.zeros((len(arms), len(run)))
+        beside = np.full((len(arms), len(run)), np.inf)
+        for a, arm in enumerate(arms):
+            hand = arm.index[arm.hand & solid[arm.index]]
+            for k, t in enumerate(run):
+                ray = places[t] - cameras.eyes[t]
+                ray /= np.linalg.norm(ray)
+                away = points[t][hand] - places[t]
+                along = away @ ray
+                across = np.linalg.norm(away - along[:, None] * ray, axis=1)
+                beside[a, k] = np.median(across)
+                moved = along[None] + steps[:, None]
+                gaps = np.quantile(np.hypot(moved, across), TOUCH, axis=1) - radius
+                cost = (gaps / radius) ** 2 + RATHER * (steps / length) ** 2
+                if shown and (across < 0.9 * radius).mean() > 0.5:
+                    # Where the picture shows it, nothing is in front of it.
+                    cost += (moved < 0)[:, across < 0.9 * radius].mean(axis=1)
+                found[a, k] = steps[cost.argmin()]
+        a = int(np.median(beside, axis=1).argmin())
+        if np.median(beside[a]) < length:
+            moves[a, run] = median_filter(found[a], 5, mode="nearest")
+    out = list(frames)
+    told = []
+    for a, arm in enumerate(arms):
+        known = np.flatnonzero(np.isfinite(moves[a]))
+        if not len(known):
+            continue
+        # Slowly to it before, and back after.
+        times = np.arange(count)
+        after = np.searchsorted(known, times).clip(0, len(known) - 1)
+        before = np.searchsorted(known, times, side="right").clip(1) - 1
+        apart = np.stack([np.abs(known[x] - times) for x in (before, after)])
+        parts = (1 - apart / FADE).clip(0)
+        values = np.stack([moves[a, known[x]] for x in (before, after)])
+        total = np.where(apart[0] == 0, values[0], (parts * values).sum(axis=0))
+        index = torch.from_numpy(arm.index)
+        for t in np.flatnonzero(total):
+            now = points[t][arm.index]
+            root = now[(arm.share > 0.3) & (arm.share < 0.9)]
+            shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
+            hand = now[arm.hand].mean(axis=0)
+            ray = hand - cameras.eyes[t]
+            goal = hand + total[t] * ray / np.linalg.norm(ray)
+            turn = _towards(hand - shoulder, goal - shoulder)
+            longer = np.linalg.norm(goal - shoulder) / np.linalg.norm(hand - shoulder)
+            longer = np.clip(longer, 1 / LONGER, LONGER)
+            goals = shoulder + longer * (now - shoulder) @ turn.T
+            told.append(abs(total[t]))
+            out[t] = _moved(out[t], index, now, goals, turn, arm.share)
+    if told:
+        logger.info(
+            f"Hands moved by {np.mean(told) / length:.2f} times the size of the object "
+            f"on average to touch it, {np.max(told) / length:.2f} at most"
+        )
+    return out
+
+
+def _moved(
+    frame: Gaussians,
+    index: torch.Tensor,
+    now: np.ndarray,
+    goals: np.ndarray,
+    turn: np.ndarray,
+    share: np.ndarray,
+) -> Gaussians:
+    """A frame with some Gaussians moved to (N, 3) goals and turned, by (N,) shares."""
+    device, kind = frame.positions.device, frame.positions.dtype
+    index = index.to(device)
+    places, quaternions = frame.positions.clone(), frame.rotations.clone()
+    goals = now + share[:, None] * (goals - now)
+    places[index] = torch.from_numpy(goals).to(device, kind)
+    turns = Rotation.from_rotvec(
+        share[:, None] * Rotation.from_matrix(turn).as_rotvec()
+    ).as_quat()[:, [3, 0, 1, 2]]
+    turns = torch.from_numpy(turns).to(device, kind)
+    quaternions[index] = _quaternion_multiply(turns, quaternions[index])
+    return replace(frame, positions=places, rotations=quaternions)
+
+
+def _without_clothes(
+    frames: list[Gaussians],
+    ties: "_Ties",
+    skin: np.ndarray,
+    turns: np.ndarray,
+    positions: np.ndarray,
+    asset_frame: int,
+) -> np.ndarray:
+    """(N,) how much each Gaussian belongs to an arm, less those that only are next to it:
+    the side of a loose shirt. ActionMeshV2 does not know where a hidden arm is, but well
+    what goes with it: they stay with the trunk."""
+    arms = ties.arms.copy()
+    some = np.flatnonzero(arms > 0)
+    times = np.unique(np.linspace(0, len(frames) - 1, SOME).astype(int))
+    rest = frames[asset_frame].positions.double().cpu().numpy()[some]
+    trunk = (
+        _Ties(skin[asset_frame], ties.skin_arms, positions[asset_frame]).arms < STILL
+    )
+    nodes = positions[:, trunk]
+    near = cKDTree(nodes[asset_frame]).query(rest, k=NEAREST)[1]
+    height = np.ptp(positions[asset_frame], axis=0).max()
+    shares = np.full((len(times), len(some)), np.nan)
+    for k, t in enumerate(times):
+        now = frames[t].positions.double().cpu().numpy()[some]
+        # Where the trunk takes them, as the closest nodes of it tell; and the arm.
+        turn, _ = _rigid(nodes[asset_frame], nodes[t], np.ones(trunk.sum()))
+        carried = (rest[:, None] - nodes[asset_frame][near]) @ turn.T + nodes[t][near]
+        carried = carried.mean(axis=1)
+        with_arm, _ = ties.moved(skin[t : t + 1], turns[t : t + 1], some)
+        apart = with_arm[0] - carried
+        far = (apart**2).sum(axis=1)
+        tells = far > (APART * height) ** 2
+        shares[k, tells] = ((now - carried) * apart).sum(axis=1)[tells] / far[tells]
+    # The arm of ActionMeshV2 is right in some frames at least.
+    told = np.isfinite(shares).sum(axis=0) >= 3
+    part = np.ones(len(some))
+    part[told] = np.nanquantile(shares[:, told], 0.75, axis=0)
+    part = np.clip(part, 0, 1)
+    # As those around: no holes.
+    near = cKDTree(rest).query(rest, k=min(AROUND, len(rest)))[1]
+    for _ in range(3):
+        part = part[near].mean(axis=1)
+    arms[some] *= np.clip((part - 0.25) / 0.5, 0, 1)
+    return arms
 
 
 def _in_scene(body: BodyMotion, cameras: Cameras) -> np.ndarray:
@@ -268,6 +474,7 @@ class _Ties:
         away, self.near = cKDTree(rest).query(points, k=NEAREST)
         weights = 1 / (away + 1e-3 * np.ptp(rest, axis=0).max()) ** 2
         self.weights = weights / weights.sum(axis=1, keepdims=True)
+        self.skin_arms = arms
         self.arms = (self.weights * arms[self.near]).sum(axis=1).clip(0, 1)
         self.offsets = points[:, None] - rest[self.near]
 

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
+from actionmeshv2.representations.gaussians.bodies import COVERED, TOUCH
 from actionmeshv2.representations.gaussians.bounces import (
     find_phases,
     fit_flights,
@@ -31,6 +32,7 @@ from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.matching import Matcher, MEDIUM
 from actionmeshv2.representations.gaussians.pace import frame_times, with_missing
 from PIL import Image
+from scipy.ndimage import median_filter
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
@@ -92,6 +94,7 @@ class Track:
         seen: (T,) booleans: the frames whose picture was used.
         gravity: Fall of the parabola, in units of the scene per frame squared (counting
             frames that are missing from the video, see ``pace``).
+        covered: (T,) the part of it that the others hide in the pictures.
     """
 
     matrices: np.ndarray
@@ -100,6 +103,7 @@ class Track:
     bounces: list[float]
     seen: np.ndarray
     gravity: float
+    covered: np.ndarray
 
 
 @dataclass
@@ -149,7 +153,7 @@ def track_object(
     start = matrix[:3, :3] @ middle + matrix[:3, 3]
     length = 2 * float(np.quantile(np.linalg.norm(points - start, axis=1), 0.998))
 
-    ball = _is_ball(solid)
+    ball = is_ball(solid)
     sights = _look(
         gaussians, scale, first, start, frames, cameras, hidden, length, ball
     )
@@ -159,6 +163,8 @@ def track_object(
         np.array([unknown if x is None else x.centers[0] for x in sights])
     )
     others, cameras = with_missing(others, cameras, times)
+    covered = np.ones(times[-1] + 1)
+    covered[times] = _covered(sights, frames, hidden)
     known = dict(zip(times.tolist(), sights, strict=True))
     sights = [known.get(t) for t in range(times[-1] + 1)]
     holds = _holds(points, start, length, others)
@@ -179,7 +185,15 @@ def track_object(
     if later:
         released = int(phases.frames(1)[0]) - 1
         centers, turns, bounces, gravity = _through(
-            phases, places, sights, holds[hold], cameras, others, length, ground
+            phases,
+            places,
+            sights,
+            holds[hold],
+            cameras,
+            others,
+            length,
+            ground,
+            covered,
         )
     else:
         phases = Phases((np.arange(count) > released).astype(int), [], gravity)
@@ -201,7 +215,10 @@ def track_object(
     logger.info(f"Object: seen in {seen.sum()} of {len(seen)} frames, {_told(phases)}")
     if bounces:
         logger.info(f"Object: bounces at {', '.join(f'{x:.1f}' for x in bounces)}")
-    return Track(matrices[times], released, phases.held, bounces, seen, gravity)
+    held = phases.held
+    return Track(
+        matrices[times], released, held, bounces, seen, gravity, covered[times]
+    )
 
 
 def _told(phases: Phases) -> str:
@@ -425,12 +442,14 @@ def _through(
     others: list[Gaussians],
     length: float,
     ground: float,
+    covered: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, list[float], float]:
     """The motion of an object that is free, then bounces or is caught, maybe again.
 
     Args:
         hold: What holds it from the first frame.
         ground: Height of its middle when it is on the ground.
+        covered: (T,) the part of it that the others hide (see ``_covered``).
 
     Returns:
         (T, 3) places; (T, 3, 3) rotations of what holds it, where it is held; the times
@@ -445,7 +464,7 @@ def _through(
     for number, held in enumerate(holds):
         with_it = hold
         if number:
-            with_it = _caught(held, seen, cameras, bodies, length)
+            with_it = _caught(held, seen, cameras, bodies, length, covered)
         turns[held], paths[held] = with_it.turns[held], with_it.centers[held]
     everywhere = np.where(np.isnan(paths), 0.0, paths)
     hands = cameras.project(everywhere, np.arange(count))[1]
@@ -476,8 +495,35 @@ def _through(
     return out, turns, flights.bounces, flights.fall
 
 
+def _covered(
+    sights: list[_Sight | None], frames: list[Image.Image], hidden: list[np.ndarray]
+) -> np.ndarray:
+    """(T,) the part of the object that the others hide in each picture; what is out of it
+    does not count. 1 where the object is not seen."""
+    out = np.ones(len(sights))
+    for t, sight in enumerate(sights):
+        if sight is None:
+            continue
+        mask = np.asarray(frames[t].getchannel("A")) > 127
+        rows, columns = np.nonzero(mask)
+        if not len(rows):
+            continue
+        x, y = sight.centers[0]
+        # As large as what is seen of it.
+        size = 0.9 * np.quantile(np.hypot(columns - x, rows - y), 0.98)
+        rows, columns = np.ogrid[: mask.shape[0], : mask.shape[1]]
+        disc = (columns - x) ** 2 + (rows - y) ** 2 < size**2
+        out[t] = (hidden[t] & ~mask & disc).sum() / max(disc.sum(), 1)
+    return out
+
+
 def _caught(
-    held: np.ndarray, seen: Seen, cameras: Cameras, bodies: np.ndarray, length: float
+    held: np.ndarray,
+    seen: Seen,
+    cameras: Cameras,
+    bodies: np.ndarray,
+    length: float,
+    covered: np.ndarray,
 ) -> _Hold:
     """What holds an object that it did not hold in the first frame: the patch of the
     others that stays the closest to it.
@@ -485,6 +531,7 @@ def _caught(
     Args:
         held: Its frames.
         bodies: (T, N, 3) the points of the others.
+        covered: (T,) the part of it that they hide.
     """
     known = np.isin(seen.frames, held)
     if not known.any():  # hidden: around where it is before and after
@@ -500,7 +547,49 @@ def _caught(
     patch = np.argsort(apart)[:FEWEST]
     rest = bodies[held[0], patch]
     turns, _ = _rigid(rest, bodies[:, patch])
-    return _Hold(bodies[:, patch].mean(axis=1), turns)
+    centers = bodies[:, patch].mean(axis=1)
+    if np.median(covered[frames]) < COVERED:
+        centers = _in_front(centers, frames, places, cameras, bodies, length)
+    return _Hold(centers, turns)
+
+
+def _in_front(
+    centers: np.ndarray,
+    frames: np.ndarray,
+    places: np.ndarray,
+    cameras: Cameras,
+    bodies: np.ndarray,
+    length: float,
+) -> np.ndarray:
+    """(T, 3) places of an object that goes with a hand, moved along the rays to touch it
+    from the front: nothing hides the object, so that the hand is behind it.
+
+    Args:
+        centers: (T, 3) the places of the hand.
+        frames, places: (F,) some frames, and (F, 3) about where the object is seen there.
+        bodies: (T, N, 3) the points of the others.
+    """
+    everything = np.arange(len(centers))
+    depths = cameras.project(centers, everything)[1]
+    times, moves = [], []
+    for t, place in zip(frames, places, strict=True):
+        ray = place - cameras.eyes[t]
+        ray /= np.linalg.norm(ray)
+        away = bodies[t] - place
+        along = away @ ray
+        across = np.linalg.norm(away - along[:, None] * ray, axis=1)
+        hand = np.linalg.norm(bodies[t] - centers[t], axis=1) < length
+        hand &= across < 0.45 * length
+        if hand.sum() >= FEWEST:
+            back = np.sqrt((length / 2) ** 2 - across[hand] ** 2)
+            touching = float(np.quantile(along[hand] - back, TOUCH))
+            moves.append(min(touching - (centers[t] - place) @ ray, 0.0))
+            times.append(t)
+    if not moves:
+        return centers
+    moves = median_filter(moves, 5, mode="nearest")
+    factors = 1 + np.interp(everything, times, moves) / depths
+    return cameras.eyes + factors[:, None] * (centers - cameras.eyes)
 
 
 def _release(
@@ -1011,7 +1100,7 @@ def _closer(
     return out_choices, out_losses
 
 
-def _is_ball(points: np.ndarray) -> bool:
+def is_ball(points: np.ndarray) -> bool:
     """Whether (N, 3) points look the same, but for their colors, from all sides."""
     values = np.linalg.eigvalsh(np.cov(points.T))
     return bool(values[2] < ROUND**2 * values[0])

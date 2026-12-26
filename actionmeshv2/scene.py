@@ -5,9 +5,9 @@ ActionMeshV2 moves one asset. Here it moves the main one alone, the others maske
 its frames. If a model of the body tells where its arms are, they go there (``bodies``),
 then this motion is corrected with the video (``following``). Each object is then put into
 the scene by its picture in the first frame (``matching``), and followed through the video
-(``tracking``). Everything is in the frame of the main asset: Y-up, seen from the front (+Z)
-in the frame of the video that shows its pose. The camera may move, if another tool tells
-how (``cameras``).
+(``tracking``); last, these arms reach a ball that they hold. Everything is in the frame of
+the main asset: Y-up, seen from the front (+Z) in the frame of the video that shows its
+pose. The camera may move, if another tool tells how (``cameras``).
 """
 
 import json
@@ -19,7 +19,12 @@ import numpy as np
 import torch
 from actionmeshv2.nodes import select_nodes
 from actionmeshv2.pipeline import ActionMeshV2
-from actionmeshv2.representations.gaussians.bodies import BodyMotion, follow_arms
+from actionmeshv2.representations.gaussians.bodies import (
+    Arm,
+    BodyMotion,
+    follow_arms,
+    reach,
+)
 from actionmeshv2.representations.gaussians.cameras import (
     CameraMotion,
     Cameras,
@@ -33,9 +38,10 @@ from actionmeshv2.representations.gaussians.gaussians import (
 )
 from actionmeshv2.representations.gaussians.matching import match_camera, match_object
 from actionmeshv2.representations.gaussians.representation import GaussiansAnimation
-from actionmeshv2.representations.gaussians.tracking import Track, track_object
+from actionmeshv2.representations.gaussians.tracking import is_ball, Track, track_object
 from actionmeshv2.video import on_white, preprocess_frames
 from PIL import Image
+from scipy.spatial.transform import Rotation
 
 logger: logging.Logger = logging.getLogger("actionmeshv2")
 
@@ -200,8 +206,9 @@ def animate_scene(
     if motion is not None:
         cameras = moving(motion, camera, asset_frame, posed, masks[asset_frame])
         _undo(animation, cameras.as_if_still(asset_frame))
+    arms: list[Arm] = []
     if body is not None:
-        animation.frames, animation.node_positions, animation.node_rotations = (
+        animation.frames, animation.node_positions, animation.node_rotations, arms = (
             follow_arms(
                 animation.frames,
                 animation.node_positions,
@@ -247,9 +254,45 @@ def animate_scene(
                 gaussians, placed.matrix, pictures, cameras, animation.frames, hidden
             )
         )
+        if arms:
+            _reach(animation, arms, gaussians, tracks[-1], cameras)
     name = os.path.splitext(os.path.basename(asset))[0]
     size = frames[0].size
     return Scene(name, animation, objects, tracks, cameras, size, asset_frame)
+
+
+def _reach(
+    animation: GaussiansAnimation,
+    arms: list[Arm],
+    gaussians: Gaussians,
+    track: Track,
+    cameras: Cameras,
+) -> None:
+    """Take the hands of the main asset to a ball that they hold, and its nodes with
+    them (``bodies.reach``)."""
+    solid = gaussians.positions[gaussians.opacities > 0.5].double().cpu().numpy()
+    if not is_ball(solid):
+        return
+    low, high = np.quantile(solid, [0.002, 0.998], axis=0)
+    places = track.matrices[:, :3, :3] @ ((low + high) / 2) + track.matrices[:, :3, 3]
+    length = float((high - low).mean() * np.linalg.norm(track.matrices[0, :3, 0]))
+    before = animation.frames
+    animation.frames = reach(
+        before, arms, places, length, track.held, track.covered, cameras
+    )
+    index = torch.from_numpy(np.asarray(animation.node_indices)).long()
+    positions, rotations = animation.node_positions, animation.node_rotations
+    for t, (old, new) in enumerate(zip(before, animation.frames, strict=True)):
+        if new is old:
+            continue
+        moved = (new.positions.cpu()[index] - old.positions.cpu()[index]).numpy()
+        a, b = (
+            Rotation.from_quat(x.rotations.cpu()[index].numpy()[:, [1, 2, 3, 0]])
+            for x in (old, new)
+        )
+        positions[t] += moved.astype(positions.dtype)
+        turned = (b * a.inv()).as_matrix() @ rotations[t]
+        rotations[t] = turned.astype(rotations.dtype)
 
 
 def _undo(animation: GaussiansAnimation, matrices: np.ndarray) -> None:

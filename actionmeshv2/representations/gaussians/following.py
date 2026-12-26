@@ -37,6 +37,7 @@ STEP = 0.003  # of the nodes, in heights of the asset
 NEAREST = 6  # nodes that a Gaussian follows, and that a node is tied to
 COLOR = 1.0  # weight of the colors, relative to the outline
 RIGID, STEADY, TURNING = 3.0, 0.2, 0.02  # weights of what keeps the nodes together
+AROUND, BESIDE = 4.0, 4  # weight of the pixels this close to what hides the character
 MAX_LIGHT = 1.6  # gain of the colors
 MIN_SEEN = 0.02  # part of the picture that shows the character, for it to be followed
 
@@ -228,7 +229,8 @@ class _Follower:
         box: tuple[float, float, float],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """The square ``box`` of a picture, (S, S, 4) in premultiplied RGBA, and the
-        (S, S, 1) part of each pixel that shows whether the character is there."""
+        (S, S, 1) weights: of the part of each pixel that shows if the character is there.
+        """
 
         def crop(image: np.ndarray) -> torch.Tensor:
             left, top, side = box
@@ -242,8 +244,12 @@ class _Follower:
 
         rgba = np.asarray(picture.convert("RGBA")).astype(np.float32)
         rgba[..., :3] *= rgba[..., 3:] / 255
-        known = ~binary_dilation(hidden, iterations=2)
-        return crop(rgba), crop(255 * known)[..., None]
+        known = crop(255 * ~binary_dilation(hidden, iterations=2))
+        # What shows around an object, fingers say, is small, and tells the most.
+        near = torch.nn.functional.max_pool2d(
+            crop(255 * hidden)[None], 2 * BESIDE + 1, 1, BESIDE
+        )[0]
+        return crop(rgba), (known * (1 + (AROUND - 1) * near))[..., None]
 
 
 def _less_one(turns: torch.Tensor) -> torch.Tensor:
