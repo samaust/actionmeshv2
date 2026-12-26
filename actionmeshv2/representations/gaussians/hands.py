@@ -37,7 +37,7 @@ BACK, KEPT = 8.0, 0.5  # frames; share of the fix of the asset frame that stays 
 LARGE, LOT, GAP, LOOSE, SKIN, FEW = 32, 12.0, 0.06, 0.3, 0.1, 40
 # Fingertips past the outline of a ball: from where to where, in radii of it; pixels that
 # they need, as a share of it; and their weight
-BESIDE, PAST, TIPS, SHOWS = 1.03, 1.4, 0.003, 0.3
+BESIDE, PAST, TIPS, SHOWS = 1.02, 1.3, 0.0007, 0.3
 
 
 @dataclass
@@ -441,7 +441,7 @@ def find_tips(
     to_arm = (arm - center) / max(np.linalg.norm(arm - center), 1e-9)
     # Not along the outline of the ball, that both masks may miss.
     tips = (far > BESIDE) & (far < PAST) & (away @ to_arm < -0.2 * far)
-    if tips.sum() * 1.0 < TIPS * np.pi * radius**2:
+    if tips.sum() < TIPS * np.pi * radius**2:
         return None
     aside = (away[tips] / far[tips, None]).mean(axis=0)
     return aside / np.linalg.norm(aside), float(np.quantile(far[tips], 0.8))

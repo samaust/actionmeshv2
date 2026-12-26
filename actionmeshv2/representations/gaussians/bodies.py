@@ -300,11 +300,25 @@ def reach(
         if np.median(beside[a]) < length:
             if arms[a].fingers is not None:
                 if masks is not None and shown:
-                    for t in run:
-                        now = points[t][arms[a].index]
-                        tips[t] = _tips(
-                            masks[t], arms[a], now, places[t], radius, t, cameras
+                    known = [
+                        (
+                            t,
+                            _tips(
+                                masks[t],
+                                arms[a],
+                                points[t],
+                                places[t],
+                                radius,
+                                t,
+                                cameras,
+                            ),
                         )
+                        for t in run
+                    ]
+                    known = [(t, x) for t, x in known if x is not None]
+                    for t in run if known else []:
+                        # Most often hidden: as in the closest frame that shows them.
+                        tips[t] = min(known, key=lambda x: abs(x[0] - t))[1]
                 found_ = _grips(
                     arms[a], points, places, radius, run, shown, tips, cameras
                 )
@@ -388,9 +402,9 @@ def _tips(
     """The fingertips that a picture shows past a ball, in the scene.
 
     Args:
-        points: (N, 3) those of the arm.
+        points: (N, 3) the Gaussians.
     """
-    forearm = points[(arm.fingers.whole < 0.5) & (arm.share > 0.9)]
+    forearm = points[arm.index][(arm.fingers.whole < 0.5) & (arm.share > 0.9)]
     if not len(forearm):
         return None
     middles = np.stack([place, forearm.mean(axis=0)])
@@ -421,18 +435,13 @@ def _grips(
     in front of the object, the hand is not."""
     assert arm.fingers is not None
     steps = np.arange(-1.5, 1.51, 0.15) * 2 * radius
-    told = [tips[t] for t in run if tips[t] is not None]
-    asides = np.arange(0, 0.61, 0.15) * radius if told else np.zeros(1)
+    asides = np.zeros(1) if tips[run[0]] is None else np.arange(0, 0.61, 0.15) * radius
     costs = np.empty((len(run), len(asides), len(steps)))
     ways = np.zeros((len(run), 2, 3))
     for k, t in enumerate(run):
         ray = places[t] - cameras.eyes[t]
         ray /= np.linalg.norm(ray)
         tip = tips[t]
-        if told and tip is None:  # as in the closest frame that shows them
-            tip = tips[
-                min((x for x in run if tips[x] is not None), key=lambda x: abs(x - t))
-            ]
         aside = np.zeros(3) if tip is None else tip.aside
         ways[k] = aside, ray
         now = points[t][arm.index]
