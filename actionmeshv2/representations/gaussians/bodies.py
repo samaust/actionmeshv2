@@ -265,10 +265,11 @@ def reach(
         times = np.arange(count)
         after = np.searchsorted(known, times).clip(0, len(known) - 1)
         before = np.searchsorted(known, times, side="right").clip(1) - 1
-        apart = np.stack([np.abs(known[x] - times) for x in (before, after)])
-        parts = (1 - apart / FADE).clip(0)
+        apart = np.stack([times - known[before], known[after] - times])
+        parts = np.where(apart < 0, 0, (1 - apart / FADE).clip(0))
+        parts /= np.maximum(parts.sum(axis=0), 1)
         values = np.stack([moves[a, known[x]] for x in (before, after)])
-        total = np.where(apart[0] == 0, values[0], (parts * values).sum(axis=0))
+        total = (parts * values).sum(axis=0)
         index = torch.from_numpy(arm.index)
         for t in np.flatnonzero(total):
             now = points[t][arm.index]
