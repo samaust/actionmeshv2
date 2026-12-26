@@ -15,8 +15,9 @@ Video → 4D (the asset is generated from the first frame):
     python inference/video_to_4d.py --input video.mp4 --asset asset.glb --output output/
 
 Frames with an alpha mask are cropped by it; the others get one from RMBG-1.4, which
-only handles simple, flat backgrounds: for a real video, extract the subject first
-(e.g. with SAM 2). --start_frame sets the first frame, which the asset is posed as.
+only handles simple, flat backgrounds: for a real video, use --matting birefnet, or
+extract the subject first (e.g. with SAM 2). --start_frame sets the first frame, which
+the asset is posed as.
 
 Writes output/nodes.npz (the node sequence) and the animated asset: a mesh as
 output/animated.glb (--glb_format), or, with --representation gaussians, 3D Gaussians
@@ -29,13 +30,22 @@ import os
 
 from actionmeshv2.pipeline import ActionMeshV2, ActionMeshV2Config, REPRESENTATIONS
 from actionmeshv2.representations.base import DEFAULT_FPS
-from actionmeshv2.representations.gaussians.representation import check_gaussians_file
+from actionmeshv2.representations.gaussians.face import (
+    follow_face,
+    FaceLandmarker,
+    WEIGHTS as LANDMARKER_WEIGHTS,
+)
+from actionmeshv2.representations.gaussians.representation import (
+    check_gaussians_file,
+    GaussiansConfig,
+)
 from actionmeshv2.representations.mesh.representation import (
     check_mesh_file,
     GLB_FORMATS,
 )
 from actionmeshv2.video import (
     BackgroundRemover,
+    BiRefNetRemover,
     load_frames,
     preprocess_frames,
     video_fps,
@@ -68,6 +78,14 @@ def _parser() -> argparse.ArgumentParser:
     video.add_argument(
         "--start_frame", type=int, default=0, help="First frame (the asset's pose)"
     )
+    video.add_argument(
+        "--matting",
+        choices=("rmbg", "birefnet"),
+        default="rmbg",
+        help="Mask of the frames without alpha: RMBG-1.4 (simple, flat backgrounds) or "
+        "BiRefNet (also real ones; needs the TripoSplat submodule); default: "
+        "%(default)s",
+    )
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
     video.add_argument(
         "--max_frames", type=int, default=None, help="At most this many frames"
@@ -81,6 +99,18 @@ def _parser() -> argparse.ArgumentParser:
         help="Mesh: animated.glb as a glTF skin with 1,024 joints (lightest; up to 4 "
         "joints per vertex) or with one morph target per frame (exact, larger); "
         "default: %(default)s",
+    )
+    outputs.add_argument(
+        "--skin",
+        action="store_true",
+        help="3D Gaussians: move the asset's own Gaussians with the nodes, instead of "
+        "decoding new ones at every frame; keeps the detail of the asset (e.g. a face)",
+    )
+    outputs.add_argument(
+        "--face",
+        action="store_true",
+        help="With --skin: turn the head and move the mouth with facial landmarks of the "
+        "video, which the nodes follow poorly (needs mediapipe)",
     )
     outputs.add_argument(
         "--fps",
@@ -126,6 +156,12 @@ def _parser() -> argparse.ArgumentParser:
         "default: %(default)s)",
     )
     models.add_argument(
+        "--landmarker",
+        default=LANDMARKER_WEIGHTS,
+        help="MediaPipe Face Landmarker weights, for --face (HF repo or folder; default: "
+        "%(default)s)",
+    )
+    models.add_argument(
         "--local_dir",
         help="Download folder of the weights (default: the Hugging Face cache)",
     )
@@ -152,6 +188,10 @@ def _check_files(args: argparse.Namespace) -> None:
     refused."""
     if os.path.isfile(args.output):
         raise ValueError(f"--output must be a folder, {args.output} is a file")
+    if args.skin and args.representation != "gaussians":
+        raise ValueError("--skin needs --representation gaussians (meshes always are)")
+    if args.face and not args.skin:
+        raise ValueError("--face needs --skin")
     if args.asset is not None:
         if args.representation == "gaussians":
             check_gaussians_file(args.asset)
@@ -170,9 +210,15 @@ def main() -> None:
             f"at least {window_size} frames are needed, got {len(frames)} from "
             f"{args.input}"
         )
-    frames = preprocess_frames(
-        frames, BackgroundRemover(args.device, args.rmbg, args.local_dir)
-    )
+    if args.matting == "birefnet":
+        remover = BiRefNetRemover(args.device, args.triposplat, args.local_dir)
+    else:
+        remover = BackgroundRemover(args.device, args.rmbg, args.local_dir)
+    frames = preprocess_frames(frames, remover)
+    del remover  # frees its GPU memory
+
+    # Before the rest is loaded, in case mediapipe is missing.
+    landmarker = FaceLandmarker(args.landmarker, args.local_dir) if args.face else None
 
     amv2 = ActionMeshV2.from_pretrained(
         args.weights,
@@ -185,9 +231,18 @@ def main() -> None:
         verbose=not args.quiet,
         seed=args.seed,
         low_vram=args.low_vram,
+        gaussians=GaussiansConfig(skin=args.skin),
     )
     amv2.load_models(generate=args.asset is None)
     animation = amv2.animate(frames, args.asset)
+    if landmarker is not None:
+        try:
+            animation.frames = follow_face(
+                animation.frames, frames, landmarker, args.device
+            )
+        except ValueError as error:  # the animation is not lost
+            logger.warning(f"--face is ignored: {error}")
+        landmarker.close()
     if args.representation == "gaussians":
         animation.save(args.output)
     else:

@@ -18,6 +18,11 @@
 
 </div>
 
+> **This is an extended fork** of [facebookresearch/actionmeshv2](https://github.com/facebookresearch/actionmeshv2),
+> not affiliated with its authors. It adds splats made from an orbit video, facial animation, and scenes
+> where a character and an object separate (throws, dribbles, a moving camera, arms and fingers on a ball).
+> The original code is at the tag `upstream-base`.
+
 https://github.com/user-attachments/assets/80dd00be-aa39-430b-8687-d7d6345293f9
 
 ## Overview
@@ -50,6 +55,7 @@ The weights are downloaded from Hugging Face on first use (into its cache, or `-
 | DINOv2 (video encoder) | [facebook/dinov2-large](https://huggingface.co/facebook/dinov2-large) |
 | TripoSG (meshes: VAE, image-to-3D) | [VAST-AI/TripoSG](https://huggingface.co/VAST-AI/TripoSG) |
 | TripoSplat (3D Gaussians only: VAE, image-to-3D, DINOv3, FLUX.2 VAE encoder) | [VAST-AI/TripoSplat](https://huggingface.co/VAST-AI/TripoSplat) |
+| Face Landmarker (3D Gaussians with `--face` only) | [litert-community/MediaPipe-FaceLandmarker](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker) |
 | RMBG-1.4 (the mask of frames without alpha) | [briaai/RMBG-1.4](https://huggingface.co/briaai/RMBG-1.4) |
 
 ## Quick start
@@ -74,8 +80,220 @@ python inference/video_to_4d.py --input assets/kangaroo --asset assets/kangaroo.
 python inference/video_to_4d.py --input assets/camel --asset assets/camel.ply --representation gaussians --output output/camel
 ```
 
+By default, 3D Gaussians are decoded anew at every frame from a compressed identity, which
+loses fine detail such as a face. With `--skin`, the Gaussians of the asset itself are moved
+with the motion: every frame keeps their detail, but nothing new can appear (e.g. a mouth
+that opens, or a change of light):
+
+```bash
+python inference/video_to_4d.py --input assets/camel --asset assets/camel.ply --representation gaussians --skin --output output/camel_skin
+```
+
+With `--face` too, the head turns and the mouth moves with facial landmarks of the video
+([MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)), which the
+motion model follows poorly on a person seen in full length. See
+[what it needs, and its limits](orbit/README.md#the-face). It takes one more package:
+
+```bash
+pip install mediapipe
+```
+
+On a server without a display, MediaPipe may also miss two libraries of the system
+(`apt-get install libegl1 libgles2`).
+
+To animate a splat with a better likeness than one made from a single picture, see
+[Animate a splat fitted to a frozen orbit](orbit/README.md).
+
 > **Tip:** on a GPU with less memory, add `--low_vram` (`low_vram=True` in Python): same
 > results, slower.
+
+### A character and what it throws
+
+ActionMeshV2 moves one asset. For objects that separate, such as a ball that leaves the hand,
+give one splat for the character and one for each rigid object, with their masks in the video
+(one image per frame, white where it is seen, e.g. from
+[SAM 2](https://github.com/facebookresearch/sam2)):
+
+```bash
+python inference/scene_to_4d.py --input video.mp4 \
+  --asset character.ply --masks masks/character \
+  --object football.ply masks/football --fov 60 --output output/throw
+```
+
+The character is posed as the first frame, or as `--asset_frame`; the object can have any
+orientation, place and size.
+
+- **First frame.** The camera is found from the character, then the object by matching renders of
+  it to its picture. How far it is comes from what it touches, both hands if they hold it (3 to
+  5 cm off on average over 12 rendered holds): it must be held, or lie on something of the
+  character. If not, add its longest dimension after its masks, in units of the
+  character's splat; the depth is then less precise.
+- **`--asset_frame N`** (experimental). The splat of the character can show another frame than the
+  first, e.g. one after the throw. A splat made from the first frame lacks the fingers that the object
+  hides, and they tell how far it is: without them, a ball started 19 cm off in a rendered hold, 2 cm
+  with a later frame. What comes before frame N is generated backwards, as ActionMeshV2 starts from a
+  known first frame.
+- **Then.** ActionMeshV2 moves the character. Its motion drifts from the video, so the nodes are moved
+  to match its outline and colors in every frame (`--no_follow`: not). The object goes with what holds
+  it, its depth corrected steadily by its size in the video, up to the frame
+  where a parabola and a free spin (with its wobble) explain the video better.
+- **Bounces and catches.** It may then bounce on the ground, be caught, by any hand, and be free again,
+  as often as needed (a dribble). It is held in the frames where it goes with what is close to it. The
+  ground is as low as the feet of the character: it tells how far the ball is at each bounce. It may slope
+  in the scene: an asset stands upright, even if its picture is taken from below. The bounces and the size
+  of the ball tell by how much (`ground_normal` in `scene.json`). Other
+  bounces (on a wall, a table) are not looked for.
+- **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
+  video; an error of 10 degrees changes little around the character, more far from it.
+- **`--camera FOLDER`**, if the camera moves: the results of [ViPE](https://github.com/nv-tlabs/vipe)
+  for the same video (`vipe infer video.mp4 -o FOLDER`). They also give the angle of `--fov`, and the
+  size of the scene, from the depths on the character (`pip install OpenImageIO` to read them).
+- **`--body FILE`** (experimental), for a person whose hands hold the object. ActionMeshV2 sees the
+  character without the object: what is behind it, a forearm and a hand, is made up. A model of the human
+  body sees the whole picture, fingers around the ball included. The arms of the splat are tied to the
+  skin of this body in `--asset_frame`, and go with it. The file is an NPZ, for all frames of the video:
+  `vertices` (T, V, 3) in the frame of the camera (x right, y down, z away), `faces` (F, 3), `arms` (V,)
+  the share of each vertex that is an arm (from the skinning weights), `focals` (T,) and `center` (2,) in
+  pixels. Any model with a fixed mesh does, e.g.
+  [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body). Such a model does not know how far the
+  object is, so the arm is then turned at the shoulder until the hand touches the object it holds. The
+  trunk, the head and the legs keep the motion of ActionMeshV2.
+- **Fingers.** Two more fields in this file pose them one by one: `bones` (V,), the bone that each vertex
+  goes with the most (the largest of its skinning weights), and `parents` (J,), the bone that each bone
+  hangs on. The hand of the body is laid on that of the splat bone by bone, so that no finger is tied to
+  the next one, and where a ball is held, each finger bends a bit more or less to lie on it. Without
+  them, the fingers go with the skin that is next to them, maybe that of another finger.
+- The object must be seen in the first frame.
+- **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
+  is found either way, but a ball lit from one side flashes as it spins.
+- **Spin.** The outline of a ball does not show its spin, and the highlight of a shiny one stays on
+  top of it. What is drawn on it tells: on a round ball, its lines and letters (the seams of a
+  basketball), so its splat must show them where they are, on all sides; on another object, marks of
+  another hue than the rest (white laces on brown leather). Without any, the spin comes from the shades
+  of the object, and can be wrong if it is shiny.
+- **Missing frames.** A video that was sped up, or converted to fewer frames per second, by leaving
+  frames out jumps at regular steps, and no parabola goes through it. This is found from the pace of the
+  object, and the missing frames are put back while it is followed. The result has the frames of the
+  video.
+
+On a rendered throw (`examples/throw/render.py`, 46 frames, a ball of 28 cm at 7 to 8 m), with splats
+fitted by `orbit/fit_splat.py`, mean errors of the ball while held / in flight:
+
+| | Position | Rotation |
+|---|---|---|
+| `scene_to_4d.py` | 10 / 10 cm | 7 / 5 degrees |
+| Both in one splat, `video_to_4d.py --skin` | 62 / 276 cm | 55 / 105 degrees |
+
+On a real throw (the `football` sequence of the
+[CMU Panoptic Studio](https://github.com/CMU-Perceptual-Computing-Lab/panoptic-toolbox), prepared by
+[Dynamic 3D Gaussians](https://github.com/JonathonLuiten/Dynamic3DGaussians); non-commercial
+research only, not included), from one of its cameras at 640 x 360, masks from SAM 2, against the
+place of the ball measured with the others:
+
+| | Position | Long axis of the ball | Rotation, spin included |
+|---|---|---|---|
+| `scene_to_4d.py` | 7 / 2 cm | 11 / 5 degrees | 14 / 13 degrees |
+| Both in one splat, `video_to_4d.py --skin` | 12 / 119 cm | | |
+
+It spins by 42 degrees per frame, as in the video. The other cameras give the place and the axis; the
+spin is measured on the laces, in the same view. The error of the position is mostly in the depth while
+it is held: the ball starts 16 cm too far, as the fingers it hides are missing from the splat of the
+thrower. The next frames do not correct this: the depth of the animated hands drifts by as much. The
+release is found 2 frames early, the spin starts at the right one. While a hand hides most of the ball,
+it turns with the hand.
+
+These are with the motion of ActionMeshV2 as it is. It drifts away from the video, forwards and
+backwards, the more so the further from the frame of the splat. With the splat of the thrower from
+another frame (`--asset_frame`; the ball leaves his hand at frame 27), and the corrections:
+
+| Splat from frame | Corrected | Outline of the thrower in the video | Ball: first frame | Held / in flight |
+|---|---|---|---|---|
+| 0 | no | 67% | 16 cm | 7 / 2 cm |
+| 0 | yes | 95% | 16 cm | 7 / 2 cm |
+| 30 | no | 87% | 4 cm | 21 / 16 cm |
+| 30 | yes | 96% | 7 cm | 7 / 2 cm |
+
+The thrower is closer in 3D as well: from 6.9 to 4.6 cm to a splat of his true pose at frame 30 (splat
+from frame 0), from 3.9 to 2.9 cm at frame 0 (splat from frame 30). These corrections were measured on a
+CPU, on the saved motion of a run, with a third of the Gaussians.
+
+On a rendered dribble (72 frames at 25 per second, 4 bounces, 5 holds from hand to hand) by a camera
+that turns by 16 degrees around the player and moves by 1 m, on a CPU. ActionMeshV2 is replaced by the
+true motion with a drift of 10 cm in depth, and ViPE by the true camera with errors of 1 to 3 cm:
+
+| | Ball: held / free | Rotation | Player |
+|---|---|---|---|
+| With `--camera` | 5 / 4 cm | 4 / 7 degrees | 6 cm |
+| Without | 14 / 19 cm | 10 / 14 degrees | 19 cm |
+
+With `--body`: if ActionMeshV2 folds the forearm by 75 degrees whenever it holds the ball, the hand is 28
+cm off during the holds, still 13 cm after the correction with the video, which does not see it. With a
+stand-in for the model of the body (the true one, its arms turned by 5 to 10 degrees, of another size and
+distance), 5 cm. Turning the arm to touch the ball helps if the body is misplaced in depth (arms 15 cm too
+near: from 17 to 9 cm), but costs 2 cm where the arms were right already (from 4 to 6 cm).
+
+Fingers, on the same dribble, where they are relaxed when free and lie on the ball during the holds. The
+stand-in for the model of the body has fingers 8 degrees off or so, and hands off by some centimeters.
+Average of 6 such bodies during the holds, the hands put right sideways as the video does:
+
+| | Fingers off by | Their shape alone | Inside the ball | Fingertips from the ball |
+|---|---|---|---|---|
+| `--body` without `bones` | 5.0 cm | 2.3 cm | 10% | 2.1 cm |
+| With `bones` and `parents` | 2.6 cm | 1.4 cm | 2% | 0.4 cm |
+
+With the correction by the video itself (one of these bodies, small pictures), the shape is as good (from
+1.9 to 1.1 cm, from 19% to 3% inside the ball), but not the place: 4.9 cm off, 5.1 before, as the hand
+stays 4 cm too far from the camera. If the fingers of the body are right, bending them costs 0.7 cm. Of 24
+hands laid on the splat, 23 have 94% or more of their points tied to the right finger (48% on average
+before), one 73%.
+
+The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. The rotations of
+this table are from the colors of the ball, and in one of the 8 flights the spin was 35 degrees off. With
+its lines instead, as now, tried on the tracking alone (with the true camera and motion), they are 2 / 1
+degrees off, but for the last frame, just caught, which is 160 degrees off.
+
+On a real dribble ([a stock clip](https://www.pexels.com/video/5586698/), not included: the first 96
+frames, 720 x 1280, camera on the move, 1 frame out of 4.4 missing), with ActionMeshV2, ViPE,
+SAM 3D Body for `--body`, and masks from SAM 2, on an A40. No 3D truth is known, so against the video itself:
+
+| | |
+|---|---|
+| Middle of the ball | 1 pixel off on average, 5 at most, for a radius of 57 |
+| Size of the ball | right on average, 3% off at most |
+| Rotation of the ball, where it can be measured | 3 degrees off on average, 8 at most |
+| Bounces | at frames 14.4, 46.3 and 75.2; seen on the ground around 14-15, 45-46 and 75-76 |
+| Outline of the player | 89% of overlap, 87% at least |
+
+It spins by about 15 degrees per frame after each bounce, as in the video. The splat of the player comes
+from one picture (frame 51, both hands visible, with TripoSplat). That of the ball could not: its back
+side was wrong, and nothing was found to match. It was made from all the frames instead, on a sphere, so
+its rotations are not measured independently of it.
+
+This clip is filmed from below: the ground slopes by 16 degrees in the scene. Another tool,
+[GeoCalib](https://github.com/cvg/GeoCalib), finds 18 from the pictures alone. With a level ground the
+ball was 10% too small on average, 18% at most, so too far away, and the hands had to follow it. The other
+side of it: seen from the side on a level ground, the player leans forward by as much.
+
+Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
+and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. The hands of the
+model of the body were 16 and 27 mm from those of the splat, which is the width of a finger or more, and
+4 mm once laid on them. While a hand holds the ball:
+
+| | Without `bones`, level ground | Now |
+|---|---|---|
+| Points of the fingers inside the ball | 20% | 4% |
+| Fingertips from the ball | 3.3 cm | 1.0 cm |
+| Hand moved to touch the ball, in sizes of it | 0.79 | 0.18 |
+
+The fingertips that show past the outer edge of the ball in the video tell where the fingers go. They show
+in the scene too in 11 of the 18 frames where they do: the right hand closes into a fist in some others.
+
+The whole command takes 13 to 18 minutes there, half of them to follow the ball and place the hands, after ViPE (9 minutes for
+the 365 frames of the clip) and SAM 3D Body (1 minute for the 96 frames).
+
+The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
+nodes each), and `scene.json`: the camera and the place of each object at every frame, when it is held,
+and when it bounces.
 
 ### Python
 
@@ -132,7 +350,8 @@ your installation (commands in [Quick start](#quick-start)):
   A mesh keeps its topology, UVs and textures.
 
 > **Note:** the subject is cropped by its mask: the frames' own alpha, or else one from
-> RMBG-1.4, which only handles simple, flat backgrounds (e.g. white). For real videos,
+> RMBG-1.4, which only handles simple, flat backgrounds (e.g. white). For real videos, add
+> `--matting birefnet` (the BiRefNet weights that TripoSplat uses), or
 > extract the subject first, e.g. with the [SAM 2 demo](https://sam2.metademolab.com/demo).
 
 ## Output

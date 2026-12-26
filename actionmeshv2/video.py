@@ -201,6 +201,57 @@ class BackgroundRemover:
         return Image.fromarray(np.concatenate([rgb, mask[..., None]], axis=2))
 
 
+class BiRefNetRemover(BackgroundRemover):
+    """Background removal with the BiRefNet that TripoSplat uses, which also handles
+    real backgrounds; it needs the TripoSplat submodule, and is loaded on first use.
+
+    Args:
+        device: Device of the model.
+        weights: Hugging Face repository or local folder of the TripoSplat weights.
+        local_dir: Download folder, as in ``ActionMeshV2.from_pretrained``.
+    """
+
+    FILE = "background_removal/birefnet.safetensors"
+
+    def __init__(
+        self,
+        device: str | torch.device,
+        weights: str = "VAST-AI/TripoSplat",
+        local_dir: str | None = None,
+    ):
+        super().__init__(device, weights, local_dir)
+
+    @property
+    def model(self) -> Any:
+        """BiRefNet, loaded on first use."""
+        if self._model is None:
+            # Imported here: only this mask needs TripoSplat's code.
+            from actionmeshv2.representations.gaussians.representation import (
+                import_triposplat,
+            )
+
+            folder = fetch_weights(self.weights, self.local_dir, [self.FILE])
+            half = torch.device(self.device).type == "cuda"
+            self._model = import_triposplat().load_rmbg(
+                os.path.join(folder, self.FILE),
+                self.device,
+                torch.float16 if half else torch.float32,
+            )
+        return self._model
+
+    @torch.no_grad()
+    def __call__(self, frame: Image.Image) -> Image.Image:
+        """The frame (RGBA) with its own alpha if valid, else with the subject's mask."""
+        if has_valid_alpha(frame):
+            return frame
+        rgba = np.array(self.model.remove_background(frame.convert("RGB")))
+        # The soft edge of the subject, without the faint or tiny spots around it.
+        solid = _refine_mask(rgba[..., 3])
+        near = cv2.dilate(solid, np.ones((5, 5), np.uint8))
+        rgba[..., 3] = np.minimum(rgba[..., 3], near)
+        return Image.fromarray(rgba)
+
+
 def has_valid_alpha(frame: Image.Image, min_ratio: float = 0.01) -> bool:
     """Whether a frame has an alpha mask with at least ``min_ratio`` of its pixels
     foreground, and as many background (``BackgroundRemover`` keeps such masks)."""
