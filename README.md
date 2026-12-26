@@ -21,7 +21,7 @@
 > **This is an extended fork** of [facebookresearch/actionmeshv2](https://github.com/facebookresearch/actionmeshv2),
 > not affiliated with its authors. It adds splats made from an orbit video, facial animation, and scenes
 > where a character and an object separate (throws, dribbles, a moving camera, arms and fingers on a ball).
-> The original code is at the tag `upstream-base`.
+> It starts from the original code at [`faa3d3c`](https://github.com/samaust/actionmeshv2/tree/faa3d3c092b989f65af71afe911b18751c54abd8).
 
 https://github.com/user-attachments/assets/80dd00be-aa39-430b-8687-d7d6345293f9
 
