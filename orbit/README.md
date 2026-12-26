@@ -55,7 +55,7 @@ has the settings of its author.) On a rented GPU (24 GB or more),
 [setup.sh](comfyui/setup.sh) downloads the models and puts the prompts in the workflows:
 
 ```bash
-curl -sL https://raw.githubusercontent.com/samaust/actionmeshv2/orbit-splats/orbit/comfyui/setup.sh | bash
+curl -sL https://raw.githubusercontent.com/samaust/actionmeshv2/main/orbit/comfyui/setup.sh | bash
 ```
 
 ## 3. Splats, and which orbit is better

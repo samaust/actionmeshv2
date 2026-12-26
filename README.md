@@ -38,7 +38,7 @@ You need an NVIDIA GPU and [PyTorch](https://pytorch.org/get-started) >= 2.4 wit
 torchvision, for your CUDA version.
 
 ```bash
-git clone https://github.com/facebookresearch/ActionMeshV2.git
+git clone https://github.com/samaust/actionmeshv2.git ActionMeshV2
 cd ActionMeshV2
 git submodule update --init --recursive
 pip install -r requirements.txt

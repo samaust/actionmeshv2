@@ -2,13 +2,13 @@
 # Get a rented GPU ready to make both orbits: models, LoRAs, and workflows with their prompts.
 # In the terminal of a pod that runs ComfyUI (65 GB of downloads: give it a 100 GB disk):
 #
-#   curl -sL https://raw.githubusercontent.com/samaust/actionmeshv2/orbit-splats/orbit/comfyui/setup.sh | bash
+#   curl -sL https://raw.githubusercontent.com/samaust/actionmeshv2/main/orbit/comfyui/setup.sh | bash
 #
 # Set COMFYUI to the folder of ComfyUI if it is not found.
 set -euo pipefail
 
 main() {  # read whole before it runs: the script itself comes through a pipe
-FROM=${FROM:-https://raw.githubusercontent.com/samaust/actionmeshv2/orbit-splats/orbit/comfyui}
+FROM=${FROM:-https://raw.githubusercontent.com/samaust/actionmeshv2/main/orbit/comfyui}
 if [ -z "${COMFYUI:-}" ]; then
   main=$(find /workspace /root /opt /home -maxdepth 5 -path "*ComfyUI/main.py" 2>/dev/null | head -1 || true)
   [ -n "$main" ] || { echo "ComfyUI not found: run again with COMFYUI=/its/folder" >&2; exit 1; }
