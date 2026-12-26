@@ -255,7 +255,7 @@ SAM 3D Body for `--body`, and masks from SAM 2, on an A40. No 3D truth is known,
 |---|---|
 | Middle of the ball | 1 pixel off on average, 5 at most, for a radius of 57 |
 | Size of the ball | right on average, 3% off at most |
-| Rotation of the ball, where it can be measured | 2 degrees off on average, 8 at most |
+| Rotation of the ball, where it can be measured | 3 degrees off on average, 8 at most |
 | Bounces | at frames 14.4, 46.3 and 75.2; seen on the ground around 14-15, 45-46 and 75-76 |
 | Outline of the player | 89% of overlap, 87% at least |
 
@@ -281,7 +281,7 @@ model of the body were 16 and 27 mm from those of the splat, which is the width 
 | Hand moved to touch the ball, in sizes of it | 0.79 | 0.18 |
 
 The fingertips that show past the outer edge of the ball in the video tell where the fingers go. They show
-in the scene too in most of these frames, not in all: the right hand closes into a fist in some.
+in the scene too in 11 of the 18 frames where they do: the right hand closes into a fist in some others.
 
 The whole command takes 13 to 18 minutes there, half of them to follow the ball and place the hands, after ViPE (9 minutes for
 the 365 frames of the clip) and SAM 3D Body (1 minute for the 96 frames).
