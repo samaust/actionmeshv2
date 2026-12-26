@@ -134,7 +134,9 @@ orientation, place and size.
   where a parabola and a free spin (with its wobble) explain the video better.
 - **Bounces and catches.** It may then bounce on the ground, be caught, by any hand, and be free again,
   as often as needed (a dribble). It is held in the frames where it goes with what is close to it. The
-  ground is as low as the feet of the character: it tells how far the ball is at each bounce. Other
+  ground is as low as the feet of the character: it tells how far the ball is at each bounce. It may slope
+  in the scene: an asset stands upright, even if its picture is taken from below. The bounces and the size
+  of the ball tell by how much (`ground_normal` in `scene.json`). Other
   bounces (on a wall, a table) are not looked for.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
@@ -238,7 +240,7 @@ With the correction by the video itself (one of these bodies, small pictures), t
 1.9 to 1.1 cm, from 19% to 3% inside the ball), but not the place: 4.9 cm off, 5.1 before, as the hand
 stays 4 cm too far from the camera. If the fingers of the body are right, bending them costs 0.7 cm. Of 24
 hands laid on the splat, 23 have 94% or more of their points tied to the right finger (48% on average
-before), one 73%. This has not been tried on a real video yet.
+before), one 73%.
 
 The bounces are found within 0.1 frame, and 68 of 72 frames are rightly held or free. The rotations of
 this table are from the colors of the ball, and in one of the 8 flights the spin was 35 degrees off. With
@@ -251,24 +253,37 @@ SAM 3D Body for `--body`, and masks from SAM 2, on an A40. No 3D truth is known,
 
 | | |
 |---|---|
-| Middle of the ball | 3 pixels off on average, 26 at most, for a radius of 57 |
-| Size of the ball | 6% too small on average |
+| Middle of the ball | 1 pixel off on average, 5 at most, for a radius of 57 |
+| Size of the ball | right on average, 3% off at most |
 | Rotation of the ball, where it can be measured | 2 degrees off on average, 8 at most |
-| Bounces | at frames 14.4, 46.3 and 75.3; seen on the ground around 14-15, 45-46 and 75-76 |
-| Outline of the player | 90% of overlap, 89% at least |
+| Bounces | at frames 14.4, 46.3 and 75.2; seen on the ground around 14-15, 45-46 and 75-76 |
+| Outline of the player | 89% of overlap, 87% at least |
 
 It spins by about 15 degrees per frame after each bounce, as in the video. The splat of the player comes
 from one picture (frame 51, both hands visible, with TripoSplat). That of the ball could not: its back
 side was wrong, and nothing was found to match. It was made from all the frames instead, on a sphere, so
 its rotations are not measured independently of it.
 
-Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
-and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. With it, while a
-hand holds the ball, its middle is 8 cm outwards of that of the ball and 11 cm behind, and its skin 2 cm
-from the ball. The forearm goes behind the ball and the fingertips show past its outer edge, as in the
-video. This was without `bones`: the fingers do not close on the ball as they should.
+This clip is filmed from below: the ground slopes by 16 degrees in the scene. Another tool,
+[GeoCalib](https://github.com/cvg/GeoCalib), finds 18 from the pictures alone. With a level ground the
+ball was 10% too small on average, 18% at most, so too far away, and the hands had to follow it. The other
+side of it: seen from the side on a level ground, the player leans forward by as much.
 
-The whole command takes about 13 minutes there, 5 of them to follow the ball, after ViPE (9 minutes for
+Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
+and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. The hands of the
+model of the body were 16 and 27 mm from those of the splat, which is the width of a finger or more, and
+4 mm once laid on them. While a hand holds the ball:
+
+| | Without `bones`, level ground | Now |
+|---|---|---|
+| Points of the fingers inside the ball | 20% | 4% |
+| Fingertips from the ball | 3.3 cm | 1.0 cm |
+| Hand moved to touch the ball, in sizes of it | 0.79 | 0.18 |
+
+The fingertips that show past the outer edge of the ball in the video tell where the fingers go. They show
+in the scene too in most of these frames, not in all: the right hand closes into a fist in some.
+
+The whole command takes 13 to 18 minutes there, half of them to follow the ball and place the hands, after ViPE (9 minutes for
 the 365 frames of the clip) and SAM 3D Body (1 minute for the 96 frames).
 
 The output has `scene/frame_###.ply` (everything), a folder per asset with its `nodes.npz` (128
