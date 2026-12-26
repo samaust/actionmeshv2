@@ -95,6 +95,7 @@ class Track:
         gravity: Fall of the parabola, in units of the scene per frame squared (counting
             frames that are missing from the video, see ``pace``).
         covered: (T,) the part of it that the others hide in the pictures.
+        up: (3,) the normal of the ground, if it bounces.
     """
 
     matrices: np.ndarray
@@ -104,6 +105,7 @@ class Track:
     seen: np.ndarray
     gravity: float
     covered: np.ndarray
+    up: np.ndarray
 
 
 @dataclass
@@ -182,9 +184,10 @@ def track_object(
             sights[:until], [holds[hold]], cameras, length
         )
     bounces: list[float] = []
+    up = np.array([0.0, 1.0, 0.0])
     if later:
         released = int(phases.frames(1)[0]) - 1
-        centers, turns, bounces, gravity = _through(
+        centers, turns, bounces, gravity, up = _through(
             phases,
             places,
             sights,
@@ -215,9 +218,15 @@ def track_object(
     logger.info(f"Object: seen in {seen.sum()} of {len(seen)} frames, {_told(phases)}")
     if bounces:
         logger.info(f"Object: bounces at {', '.join(f'{x:.1f}' for x in bounces)}")
+    if up[1] < 1:
+        logger.info(
+            f"The ground slopes by {np.degrees(np.arccos(up[1])):.0f} degrees in the "
+            "frame of the main asset, as it stands upright there: the camera is lower or "
+            "higher than it tells"
+        )
     held = phases.held
     return Track(
-        matrices[times], released, held, bounces, seen, gravity, covered[times]
+        matrices[times], released, held, bounces, seen, gravity, covered[times], up
     )
 
 
@@ -443,7 +452,7 @@ def _through(
     length: float,
     ground: float,
     covered: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, list[float], float]:
+) -> tuple[np.ndarray, np.ndarray, list[float], float, np.ndarray]:
     """The motion of an object that is free, then bounces or is caught, maybe again.
 
     Args:
@@ -453,7 +462,7 @@ def _through(
 
     Returns:
         (T, 3) places; (T, 3, 3) rotations of what holds it, where it is held; the times
-        when it bounces; the fall of its parabolas.
+        when it bounces; the fall of its parabolas; the normal of the ground.
     """
     count = len(sights)
     keep = (others[0].opacities >= 0.1).cpu()
@@ -469,7 +478,10 @@ def _through(
     everywhere = np.where(np.isnan(paths), 0.0, paths)
     hands = cameras.project(everywhere, np.arange(count))[1]
     start = paths[phases.frames(1)[0] - 1]
-    flights = fit_flights(phases, seen, cameras, length, ground, start, hands)
+    # Where they stand: the lowest points.
+    soles = bodies[0][bodies[0][:, 1] <= np.quantile(bodies[0][:, 1], 0.01)]
+    feet = (soles.min(axis=0) + soles.max(axis=0)) / 2
+    flights = fit_flights(phases, seen, cameras, length, ground, start, hands, feet)
 
     # Held, it is where the pictures show it, and as far as the hand, but at both ends.
     out = flights.places.copy()
@@ -492,7 +504,7 @@ def _through(
         fixed = ends if number else ends[1:]
         near[fixed] = flights.places[fixed]
         out[held] = near[held]
-    return out, turns, flights.bounces, flights.fall
+    return out, turns, flights.bounces, flights.fall, flights.up
 
 
 def _covered(

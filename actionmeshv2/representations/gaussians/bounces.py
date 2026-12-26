@@ -40,6 +40,9 @@ MEET, GROUND = (
 TOGETHER = 7.0  # loss of a frame where it is free, yet goes with what is around
 FAR = 36.0  # largest loss of a frame
 SIZE_BIAS = 0.02  # error of the size of the object in all frames, as a share of it
+# Slope of the ground in the frame of the asset; loss under which it is not level, as a
+# share of that of a level one
+SLOPE, CLEARLY = 0.2, 0.7
 HAND_DEPTH = 0.4  # error of the depth of what holds it, in lengths of the object
 
 
@@ -299,11 +302,13 @@ class Flights:
             and after; NaN elsewhere.
         bounces: The times when it bounces, in frames.
         fall: In units of the scene per frame squared.
+        up: (3,) the normal of the ground.
     """
 
     places: np.ndarray
     bounces: list[float]
     fall: float
+    up: np.ndarray
 
 
 def fit_flights(
@@ -314,13 +319,17 @@ def fit_flights(
     ground: float,
     start: np.ndarray | None,
     hands: np.ndarray,
+    feet: np.ndarray,
 ) -> Flights:
-    """The parabolas of all flights at once.
+    """The parabolas of all flights at once, and how the ground slopes. An asset stands
+    upright in its frame, even if the picture that it comes from is taken from below: seen
+    from its camera, the ground is then not level.
 
     Args:
         phases, seen, cameras, length, ground: See ``find_phases``.
         start: (3,) the place where it is first released, if it is known.
         hands: (T,) depths of what holds the object, where it is held.
+        feet: (3,) where the ground is known to be, at the height ``ground``.
     """
     count = len(phases.arcs)
     index = np.full(count, -1)
@@ -351,20 +360,23 @@ def fit_flights(
     order = np.argsort(frames, kind="stable")
     frames, where = frames[order], where[order]
 
+    slopes = False
+
     def unpack(params: np.ndarray) -> tuple:
-        points = params[2 : 2 + 3 * len(times)].reshape(-1, 3).copy()
-        points[grounded, 1] = ground
+        points = params[4 : 4 + 3 * len(times)].reshape(-1, 3).copy()
+        up = np.array([params[2], 1.0, params[3]]) if slopes else UP
+        aside = (points[grounded] - feet)[:, [0, 2]] @ up[[0, 2]]
+        points[grounded, 1] = ground - aside
         when = times.copy()
-        when[moving] += params[2 + 3 * len(times) :]
-        return np.exp(params[0]), params[1], points, when
+        when[moving] += params[4 + 3 * len(times) :]
+        return np.exp(params[0]), up / np.linalg.norm(up), points, when
 
     def path(params: np.ndarray) -> np.ndarray:
-        fall, _, points, when = unpack(params)
+        fall, up, points, when = unpack(params)
         a, b = when[where], when[where + 1]
         share = ((frames - a) / (b - a))[:, None]
         out = points[where] * (1 - share) + points[where + 1] * share
-        out[:, 1] += fall * (frames - a) * (b - frames) / 2
-        return out
+        return out + (fall * (frames - a) * (b - frames) / 2)[:, None] * up
 
     shown = index[frames] >= 0
     which = index[frames[shown]]
@@ -382,11 +394,11 @@ def fit_flights(
         away = np.log(seen.depths[which] / depths[shown]) - params[1]
         out = [np.column_stack([across, away / DEPTH]) * shares[:, None]]
         near = (depths[held] - hands[frames[held]]) / (HAND_DEPTH * length)
-        out = [out[0].ravel(), near, [params[1] / SIZE_BIAS]]
+        out = [out[0].ravel(), near, [params[1] / SIZE_BIAS], params[2:4] / SLOPE]
         if first:
             out.append((places[0] - start) / (0.3 * length))
-        out.append(2 * params[2 + 3 * len(times) :])
-        out.append(1e-3 * params[2 : 2 + 3 * len(times)][np.repeat(grounded, 3)])
+        out.append(2 * params[4 + 3 * len(times) :])
+        out.append(1e-3 * params[4 : 4 + 3 * len(times)][np.repeat(grounded, 3)])
         return np.concatenate(out)
 
     lifted = cameras.lift(seen.pixels, seen.depths, seen.frames)
@@ -394,15 +406,21 @@ def fit_flights(
         [np.interp(times, seen.frames, column) for column in lifted.T]
     )
     begin = np.concatenate(
-        [[np.log(phases.fall), 0.0], guesses.ravel(), np.zeros(moving.sum())]
+        [[np.log(phases.fall), 0.0, 0.0, 0.0], guesses.ravel(), np.zeros(moving.sum())]
     )
     low, high = np.full(len(begin), -np.inf), np.full(len(begin), np.inf)
     if moving.any():
         low[-moving.sum() :], high[-moving.sum() :] = -0.75, 0.75
-    found = least_squares(
-        misfit, begin, bounds=(low, high), loss="soft_l1", f_scale=2.0, max_nfev=100
-    ).x
-    fall, _, _, when = unpack(found)
+    options = dict(bounds=(low, high), loss="soft_l1", f_scale=2.0, max_nfev=100)
+    fit = least_squares(misfit, begin, **options)
+    if grounded.any():
+        # Level, unless the pictures clearly tell that it is not.
+        slopes = True
+        sloping = least_squares(misfit, fit.x, **options)
+        slopes = sloping.cost < CLEARLY * fit.cost
+        fit = sloping if slopes else fit
+    found = fit.x
+    fall, up, _, when = unpack(found)
     places = np.full((count, 3), np.nan)
     places[frames] = path(found)
-    return Flights(places, when[grounded].tolist(), float(fall))
+    return Flights(places, when[grounded].tolist(), float(fall), up)

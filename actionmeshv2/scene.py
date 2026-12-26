@@ -131,6 +131,7 @@ class Scene:
                 "last_frame_held": track.released,
                 "held": track.held.tolist(),
                 "bounces": track.bounces,
+                "ground_normal": track.up.tolist(),
                 "seen": track.seen.tolist(),
                 "asset_to_scene": track.matrices.tolist(),
             }
