@@ -137,7 +137,6 @@ def solve(bones, capture, fps=30, before=32, count=46, speed=1.25):
     ix = {n: i for i, n in enumerate(N)}
     B = {b[0].replace("Bip01 ", ""): i for i, b in enumerate(bones)}
     head = np.array([b[2] for b in bones])
-    W = np.array([b[3] for b in bones])
     leg = head[B["L Thigh"], 2] - head[B["L Foot"], 2]
     src = P[0, ix["LeftUpLeg"], 2] - P[0, ix["LeftFoot"], 2]
     s = leg / src
