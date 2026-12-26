@@ -786,18 +786,18 @@ def _rotations(
     if ball:
         choices, losses, marked = _turned(looks, choices, losses, axes[seen])
         if marked is not None:
-            # As it was placed, unless what is drawn on it tells otherwise.
-            best = choices[0][losses[0].argmin()]
-            costs = sights[0].marks(axes[0] @ np.stack([first, best]))[1]
-            if costs[0] - costs[1] > RIVAL_LOSS * 0.15 * marked:
-                first = best
-            choices[0], losses[0] = first[None], np.zeros(1)
+            # Rather as it was placed; but what is drawn on it, here and in all the next
+            # frames, may tell otherwise (its seams look the same from several sides).
+            options = np.concatenate([first[None], choices[0]])
+            costs = sights[0].marks(axes[0] @ options)[1] / (0.15 * marked)
+            costs[1:] += RIVAL_LOSS
+            choices[0], losses[0] = options, costs - costs.min()
     else:
         choices, losses, marked = _rolled(
             looks, choices, losses, axis, axes[seen], 0.15 * noise
         )
     for k, t in enumerate(seen):
-        if 0 < t <= released:
+        if 0 < t <= released and not (ball and marked):
             grip, shown = turns[t] @ first, min(sights[t].share, 1.0)
             slips = Rotation.from_matrix(choices[k] @ grip.T).magnitude()
             slips = np.minimum((np.degrees(slips) / SLIP) ** 2, OUTLIER)
