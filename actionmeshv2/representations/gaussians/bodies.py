@@ -31,6 +31,7 @@ from actionmeshv2.representations.gaussians.hands import (
     GAP,
     Hand,
     lay_hands,
+    wrist,
 )
 from scipy import sparse
 from scipy.ndimage import median_filter
@@ -250,8 +251,9 @@ def reach(
     cameras: Cameras,
 ) -> list[Gaussians]:
     """The same Gaussians, the arms turned about the shoulders for the hands to touch the
-    round object that they hold, and the fingers bent to lie on it. A body seen from one side has its arms in the right
-    direction, but not so well at the right distance; a ball that bounces is better known.
+    round object that they hold, and the fingers bent to lie on it. A body seen from one
+    side has its arms in the right direction, but not so well at the right distance; a ball
+    that bounces is better known.
 
     Args:
         arms: See ``follow_arms``.
@@ -313,7 +315,10 @@ def reach(
             now = points[t][arm.index]
             root = now[(arm.share > 0.3) & (arm.share < 0.9)]
             shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
-            hand = now[arm.hand].mean(axis=0)
+            if arm.fingers is None:
+                hand = now[arm.hand].mean(axis=0)
+            else:
+                hand = wrist(now, arm.fingers)
             ray = hand - cameras.eyes[t]
             goal = hand + total[t] * ray / np.linalg.norm(ray)
             turn = _towards(hand - shoulder, goal - shoulder)
@@ -321,7 +326,17 @@ def reach(
             longer = np.clip(longer, 1 / LONGER, LONGER)
             goals = shoulder + longer * (now - shoulder) @ turn.T
             told.append(abs(total[t]))
-            out[t] = _moved(out[t], index, now, goals, turn, arm.share)
+            loose = arm.share
+            if arm.fingers is not None:
+                # The picture shows well how the hand is turned: it stays so.
+                whole = arm.fingers.whole
+                away = shoulder + longer * turn @ (hand - shoulder) - hand
+                goals += whole[:, None] * (now + away - goals)
+                loose = arm.share * (1 - whole)
+            goals = now + arm.share[:, None] * (goals - now)
+            turns = loose[:, None] * Rotation.from_matrix(turn).as_rotvec()
+            turns = Rotation.from_rotvec(turns).as_matrix()
+            out[t] = _placed_at(out[t], index, goals, turns)
         if arm.fingers is not None:
             _hold(out, arm, arm.fingers, known, before, after, parts, places, radius)
     if told:
@@ -417,23 +432,6 @@ def _placed_at(
     turns = torch.from_numpy(turns).to(device, kind)
     quaternions[index] = _quaternion_multiply(turns, quaternions[index])
     return replace(frame, positions=places, rotations=quaternions)
-
-
-def _moved(
-    frame: Gaussians,
-    index: torch.Tensor,
-    now: np.ndarray,
-    goals: np.ndarray,
-    turn: np.ndarray,
-    share: np.ndarray,
-) -> Gaussians:
-    """A frame with some Gaussians moved to (N, 3) goals and turned, by (N,) shares."""
-    turns = Rotation.from_rotvec(
-        share[:, None] * Rotation.from_matrix(turn).as_rotvec()
-    )
-    return _placed_at(
-        frame, index, now + share[:, None] * (goals - now), turns.as_matrix()
-    )
 
 
 def _without_clothes(

@@ -23,6 +23,8 @@ logger = logging.getLogger("actionmeshv2")
 FEWEST = 3  # points of the skin of a bone, under which it is left out
 FINGERS = 4  # at least, that leave from the same bone: a hand
 SAMPLES = 2500  # points on the skin of a hand
+WRIST = 0.07  # length of the forearm that takes the turn of the wrist, in meters too
+MOST = 4000  # points of the asset around a hand
 STEPS = 30  # to lay a hand on another
 # What does not match, and how far to look for the hand, in meters for a person of 1.7 m
 FAR, NEAR, AROUND = 0.025, 0.007, 0.09
@@ -223,7 +225,10 @@ def _fit(
 
     def beside(hand_points: np.ndarray, far: float) -> np.ndarray:
         away = cKDTree(hand_points).query(solid)[0]
-        return solid[(away < far * unit) & (away < others + START * unit)]
+        found = solid[(away < far * unit) & (away < others + START * unit)]
+        if len(found) > MOST:  # more would only take longer
+            found = found[rng.permutation(len(found))[:MOST]]
+        return found
 
     target = beside(points, AROUND)
     if len(target) < 50:
@@ -364,12 +369,17 @@ class Fingers:
     Attributes:
         rest: (N, 3) the points of the arm, in the frame of the asset.
         palm: (N,) booleans: which are on the palm.
+        wrist: (3,) where the palm turns, in the frame of the asset.
+        whole: (N,) how much they go with the hand: from one, on it, to zero on the
+            forearm, a few centimeters from the wrist.
         bones: For each finger, for each of its bones from the palm on, (N,) booleans:
             which are on it, and (3,) where it turns, in the frame of the asset.
     """
 
     rest: np.ndarray
     palm: np.ndarray
+    wrist: np.ndarray
+    whole: np.ndarray
     bones: list[list[tuple[np.ndarray, np.ndarray]]]
 
 
@@ -391,7 +401,10 @@ def find_fingers(
             continue
         joints = _joints(skin, hand)
         bones = [[(labels == k, joints[k]) for k in finger] for finger in hand.fingers]
-        return Fingers(rest, labels == 0, bones)
+        unit = np.ptp(skin[:, 1]) / 1.7
+        whole = 1 - np.linalg.norm(rest - joints[0], axis=1) / (WRIST * unit)
+        whole = np.where(labels >= 0, 1, whole.clip(0, 1))
+        return Fingers(rest, labels == 0, joints[0], whole, bones)
     return None
 
 
@@ -428,6 +441,12 @@ def close(
         out[f] = np.radians(angles[costs.argmin()]) * spin @ palm
         left += costs.min() / len(fingers.bones)
     return out, left
+
+
+def wrist(points: np.ndarray, fingers: Fingers) -> np.ndarray:
+    """(3,) where the wrist is, from the (N, 3) points of the arm in a frame."""
+    turn, move = _carried(points, fingers, fingers.palm)
+    return turn @ fingers.wrist + move
 
 
 def bend(
