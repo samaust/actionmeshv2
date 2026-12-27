@@ -347,16 +347,17 @@ python inference/scene_to_4d.py --input video.mp4 \
   --fov 60 --output output/handshake
 ```
 
-Experimental, and tested on renders only so far.
+Experimental: tested on four renders and on three real clips.
 
 - **Each alone.** Both are animated and corrected with the video as a character alone is, the other
-  masked out. `--camera` and `--camera_tilt` are for both, but were not tested with two people yet.
+  masked out. `--camera` and `--camera_tilt` are for both.
 - **How far.** The camera then sees both as in the video, whatever the distance of the second one: this
   single number comes from the ground that both stand on, if their feet are in the pictures, from the size
   of the two bodies, and from the hands that meet. Each of them also drifts in depth, by some centimeters:
   this is reduced the same way.
 - **Contact and release.** Two hands touch from when the pictures show no gap between the two people next to
-  them until they show one, or until one hand suddenly moves away from the other, if they are about as far.
+  them until they show one, or until one hand suddenly moves away from the other, if they are about as far
+  for 3 frames at least. During a long contact, the two people move in depth too, not only their arms.
   Both arms turn at the shoulder, half of the way each, for the hands to meet, and come back over 5 frames.
   A hand may also lie on the other person (a back, a shoulder): it does if it stays next to the same spot for
   8 frames, and only this arm moves. `contacts` in `scene.json` has the frames of each contact, and the arms:
@@ -364,6 +365,9 @@ Experimental, and tested on renders only so far.
 - **`--asset_frame` and `--partner_frame`**: take frames where the arms are away from the body and nothing
   hides them. If a hand hangs against the trousers in this frame, ActionMeshV2 ties some of the cloth to it:
   6% of the clothes went with the arms in a rendered dance, 0.3% with better frames.
+- **The splats.** TripoSplat paints the back of someone with what is left of the background around the outline:
+  a man in front of an orange wall gets an orange back. Shrink the mask by 2 pixels and blur it a little before the
+  splat is made; this is much better, but some of it may stay.
 - **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
   touch to a single camera, and are joined. This option keeps them apart.
 - Not both `--partner` and `--object` yet. Fingers do not close on the other hand, and nothing keeps bodies
@@ -377,15 +381,33 @@ other person hides the hand, bodies 3 to 5% too large or too small. The whole co
 
 | | Hands from each other in contact | One person from the other | Contact found (true) |
 |---|---|---|---|
-| Handshake | 0.1 cm | 11 cm off | 18-41 (18-41) |
-| High-five | 0.1 cm | 8 cm off | 24-27 (24-27) |
-| Dance, both hands held | 0.2 / 0.3 cm | 14 cm off | 10-52, 12-46 (11-53, 12-47) |
-| Dance, a hand on the side and one on the arm | 0.1 / 0.2 / 0.2 cm | 7 cm off | 11-52, 15-40, 15-43 (11-53, 14-44, 14-45) |
+| Handshake | 0.1 cm | 8 cm off | 18-41 (18-41) |
+| High-five | 0.1 cm | 8 cm off | 24-28 (24-27) |
+| Dance, both hands held | 0.2 / 0.1 cm | 6 cm off | 10-52, 12-46 (11-53, 12-47) |
+| Dance, a hand on the side and one on the arm | 0.1 / 0.2 / 0.2 cm | 4 cm off | 11-52, 15-40, 15-43 (11-53, 14-44, 14-45) |
 
-With three sets of errors for each scene (and the true cameras), all 21 contacts are found: hand to hand, they start
-and end within 1 frame; on the body, they start 1 frame late and end up to 4 early. One contact that does not exist is
-found, in the last 2 frames of a clip. What is left between the two people is almost all in depth, where it does not
-show in the pictures. The hands meet, but both may be 3 to 15 cm from their true place, as the arms of the body are.
+With three sets of errors for each scene (and the true cameras), all 21 contacts are found, and no other: hand to
+hand, they start within 1 frame and end within 2; on the body, they start 1 frame late and end up to 4 early. The two
+people are 2 to 19 cm from where they should be from each other, almost all in depth, where it does not show in the
+pictures. The hands meet, but both may be 3 to 16 cm from their true place, as the arms of the body are.
+
+On three real clips of [Pexels](https://www.pexels.com/), with SAM 2, ViPE and SAM 3D Body, on an A40. There is no truth
+for them: contacts are compared with what the video shows, and the outline of both people with the masks:
+
+| | Hands from each other in contact | Outline shared with the video | Contact found (seen by eye) |
+|---|---|---|---|
+| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.4 cm | 86% | 32-51, 69-78 (33-51, 70-78) |
+| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.8 cm | 91% | 12-58, 70-84, 91-94 (12-57, 70-86, 91-95) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 1.9 cm, 5 at most | 85% | 0-79 (0-79) |
+
+- The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, and
+  this is not all found: against the ground, he is 20% too near at the start, 10 to 14% at the handshake, 2% at the
+  fist bump.
+- In the tango, the man's other hand is behind the woman in the frame of his splat, which has none there: it cannot be
+  joined to her back. His back stays a little orange, from the wall.
+- The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
+
+A clip of 80 to 96 frames takes about 15 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
 ### Python
 

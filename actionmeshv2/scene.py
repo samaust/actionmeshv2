@@ -43,6 +43,7 @@ from actionmeshv2.representations.gaussians.matching import match_camera, match_
 from actionmeshv2.representations.gaussians.partners import (
     Contact,
     join_hands,
+    meet,
     Person,
     place_partner,
     without_drift,
@@ -437,6 +438,10 @@ def _together(
         logger.warning("Hands do not join without a body for both people (--body)")
         return []
     people[1] = replace(second, cameras=first.cameras)
+    for animation, matrices, person in zip(
+        animations, meet(now(0), now(1)), people, strict=True
+    ):
+        _carry(animation, matrices, person.asset_frame)
     before = [animation.frames for animation in animations]
     animations[0].frames, animations[1].frames, contacts = join_hands(now(0), now(1))
     for animation, old in zip(animations, before, strict=True):

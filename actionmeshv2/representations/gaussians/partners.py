@@ -17,6 +17,7 @@ import logging
 from dataclasses import dataclass, replace
 
 import numpy as np
+import torch
 from actionmeshv2.representations.gaussians.bodies import (
     _fades,
     _swung,
@@ -28,7 +29,6 @@ from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from scipy.ndimage import (
     distance_transform_edt,
     gaussian_filter1d,
-    label,
     median_filter,
 )
 from scipy.spatial import cKDTree
@@ -48,7 +48,9 @@ MEETING = 0.06  # heights that the depths of two hands that meet are off
 # Heights between two hands that meet, at most: from one outline to the other in the
 # pictures; from one hand to the other there; in depth, once the scale is known
 GAP, BESIDE, DEEP = 0.012, 0.035, 0.12
-KEPT = 1.6  # times as much in depth while they still touch
+# While they still touch: times as much in depth; if they hardly slide in the pictures, times
+# as much there too, and as far as this in depth, which is less sure
+KEPT, WIDEST, SLIDE = 1.6, 0.35, 0.02
 AROUND = 0.08  # heights around the hands where the outlines are compared
 STEADY = 0.045  # heights that a hand moves past another one in a frame, at most
 FURTHEST, TOUCH = 0.2, 0.1  # heights to look for a hand; share of it that touches
@@ -57,9 +59,10 @@ SHORT = 3  # frames of a contact that count half
 # A hand that lies on someone: heights that it may be off, that it slides in a frame, and
 # frames that it stays
 ON, STICKS, LONG = 0.1, 0.02, 8
-SOME = 20_000  # Gaussians that show where someone is, for such a hand
+# Gaussians that show where a hand is, and where someone is under one
+HANDFUL, SOME = 500, 20_000
 ROUNDS = 5  # of looks at the hands, to place someone
-SHORTEST = 2  # frames of a contact, less is a hand that passes
+SHORTEST = 3  # frames of a contact, less is a hand that passes
 HOLE = 3  # frames that a contact may be lost for
 
 
@@ -167,6 +170,34 @@ def place_partner(first: Person, second: Person) -> np.ndarray:
     return _matrices(first, second, np.exp(log))
 
 
+def meet(first: Person, second: Person) -> tuple[np.ndarray, np.ndarray]:
+    """(T, 4, 4) similarities for each of two people of the same scene, seen the same by the
+    camera: where their hands touch, half of the way each to be as far as the other. Only
+    what changes slowly: the arms do the rest (``join_hands``), and more of it for a short
+    contact, which tells less."""
+    height, count = _height(first), len(first.frames)
+    contacts = _contacts(first, second, height)
+    out = [np.tile(np.eye(4), (count, 1, 1)) for _ in range(2)]
+    if not contacts:
+        return out[0], out[1]
+    sums = np.zeros((2, count))
+    for _, _, run, shifts in contacts:
+        sums[0, run] += shifts * len(run) / (len(run) + LONG)
+        sums[1, run] += 1
+    known = np.flatnonzero(sums[1])
+    shifts = np.interp(np.arange(count), known, sums[0, known] / sums[1, known])
+    shifts = gaussian_filter1d(shifts, SLOW, mode="nearest")
+    logger.info(
+        f"Hands that touch bring the two nearer in depth, by "
+        f"{100 * np.abs(shifts[known]).mean() / height:.1f}% of the height"
+    )
+    for matrices, person, sign in zip(out, (first, second), (-1, 1), strict=True):
+        factors = 1 + sign * shifts / 2 / _distance(person)
+        matrices[:, :3, :3] *= factors[:, None, None]
+        matrices[:, :3, 3] = (1 - factors[:, None]) * person.cameras.eyes
+    return out[0], out[1]
+
+
 def join_hands(
     first: Person, second: Person
 ) -> tuple[list[Gaussians], list[Gaussians], list[Contact]]:
@@ -192,7 +223,7 @@ def join_hands(
     for k in range(2):
         person, other = people[k], people[1 - k]
         moves[k][:] = np.nan
-        for arm in range(len(person.arms)):
+        for arm in _with_a_hand(person):
             for run, ways in _rests(person, other, arm, ~joined[k][arm], height):
                 arms = (arm, None) if k == 0 else (None, arm)
                 contacts.append(Contact(arms, (int(run[0]), int(run[-1]))))
@@ -409,7 +440,7 @@ def _meetings(
     cameras = first.cameras
     shifts = np.full(count, np.nan)
     middles = np.full((count, 2, 3), np.nan)
-    beside = np.zeros(count, bool)
+    apart, closed = np.full(count, np.inf), np.zeros(count, bool)
     for t in range(count):
         hands = _hand(first, a, t), _hand(second, b, t)
         seen = [cameras.project(hand, np.full(len(hand), t)) for hand in hands]
@@ -418,23 +449,32 @@ def _meetings(
             [*np.median(pixels, axis=0) / size, np.median(depths) / height]
             for pixels, depths in seen
         ]
-        if cKDTree(seen[0][0]).query(seen[1][0])[0].min() > BESIDE * size:
+        apart[t] = cKDTree(seen[0][0]).query(seen[1][0])[0].min() / size
+        if apart[t] > KEPT * BESIDE:
             continue
-        beside[t] = _gap(first.masks[t], second.masks[t], seen, AROUND * size) <= max(
+        closed[t] = _gap(first.masks[t], second.masks[t], seen, AROUND * size) <= max(
             2.0, GAP * size
         )
-        if beside[t]:
+        if closed[t]:
             shifts[t] = _shift(hands, _ray(cameras, hands[1].mean(axis=0), t), height)
     # Hands that touch go together, those that pass each other do not, in depth neither.
     between = middles[:, 1] - middles[:, 0]
-    passing = np.linalg.norm(np.diff(between, axis=0), axis=1)
-    slowest = np.minimum(np.append(np.inf, passing), np.append(passing, np.inf))
     off = np.nan_to_num(np.abs(shifts), nan=np.inf) / height
-    maybe = beside & (off < KEPT * reach) & (slowest < STEADY)
+    beside = closed & (apart < BESIDE) & (_slowest(between) < STEADY)
+    maybe = beside & (off < KEPT * reach)
     # Hands that touch do so until the picture, or a sudden move, tells that they part.
-    parts, _ = label(maybe)
-    sure = np.unique(parts[maybe & (off < reach)])
-    return maybe & np.isin(parts, sure), shifts
+    maybe |= closed & (off < WIDEST) & (_slowest(between[:, :2]) < SLIDE)
+    sure = beside & (off < min(reach, FURTHEST))
+    meets = np.zeros(count, bool)
+    for run in _runs(maybe):
+        meets[run] = maybe[run] & (sure[run].sum() >= SHORTEST)
+    return meets, shifts
+
+
+def _slowest(places: np.ndarray) -> np.ndarray:
+    """(T,) how far something goes to the frame before or after, whichever is less."""
+    gone = np.linalg.norm(np.diff(places, axis=0), axis=1)
+    return np.fmin(np.append(np.inf, gone), np.append(gone, np.inf))
 
 
 def _rests(
@@ -535,7 +575,7 @@ def _shift(
 ) -> float:
     """How far to move the second hand along a line of sight for it to touch the first;
     not a number if it is farther than what is looked at."""
-    steps = np.linspace(-FURTHEST, FURTHEST, 41) * height
+    steps = np.linspace(-WIDEST, WIDEST, 71) * height
     tree = cKDTree(hands[0])
     moved = hands[1][None] + steps[:, None, None] * ray
     gaps = np.quantile(tree.query(moved)[0], TOUCH, axis=1) / height
@@ -561,7 +601,12 @@ def _runs(meets: np.ndarray) -> list[np.ndarray]:
 
 
 def _pairs(first: Person, second: Person) -> list[tuple[int, int]]:
-    return [(a, b) for a in range(len(first.arms)) for b in range(len(second.arms))]
+    return [(a, b) for a in _with_a_hand(first) for b in _with_a_hand(second)]
+
+
+def _with_a_hand(person: Person) -> list[int]:
+    """The arms whose hand the asset shows."""
+    return [arm for arm in range(len(person.arms)) if len(_hand(person, arm, 0))]
 
 
 # ----------------------------------------------------------------------
@@ -578,11 +623,12 @@ def _solid(frame: Gaussians) -> np.ndarray:
 
 
 def _hand(person: Person, arm: int, t: int) -> np.ndarray:
-    """(N, 3) the Gaussians of a hand."""
+    """(N, 3) some of the Gaussians of a hand."""
     limb, frame = person.arms[arm], person.frames[t]
     index = limb.index[limb.hand]
-    solid = (frame.opacities > SOLID).cpu().numpy()[index]
-    return _points(frame)[index[solid]]
+    index = index[(frame.opacities.cpu().numpy() > SOLID)[index]]
+    index = index[:: max(1, len(index) // HANDFUL)]
+    return frame.positions[torch.from_numpy(index)].double().cpu().numpy()
 
 
 def _seen(person: Person, points: np.ndarray, t: int) -> np.ndarray:
