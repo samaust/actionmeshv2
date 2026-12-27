@@ -213,21 +213,6 @@ def animate_scene(
     if motion is not None:
         cameras = moving(motion, camera, asset_frame, posed, masks[asset_frame])
         _undo(animation, cameras.as_if_still(asset_frame))
-    if tilt is not None:
-        (
-            animation.frames,
-            animation.node_positions,
-            animation.node_rotations,
-            cameras,
-        ) = set_level(
-            animation.frames,
-            animation.node_positions,
-            animation.node_rotations,
-            cameras,
-            asset_frame,
-            tilt,
-            body,
-        )
     arms: list[Arm] = []
     if body is not None:
         animation.frames, animation.node_positions, animation.node_rotations, arms = (
@@ -253,6 +238,22 @@ def animate_scene(
                 asset_frame,
                 device,
             )
+        )
+    if tilt is not None:
+        # Last: to follow the pictures sets some of the depths right.
+        (
+            animation.frames,
+            animation.node_positions,
+            animation.node_rotations,
+            cameras,
+        ) = set_level(
+            animation.frames,
+            animation.node_positions,
+            animation.node_rotations,
+            cameras,
+            asset_frame,
+            tilt,
+            body,
         )
     main = animation.frames[0].to(device)
     tracks = []
