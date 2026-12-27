@@ -1,0 +1,609 @@
+"""Two people in one scene, who may touch each other with their hands.
+
+Each of them is animated alone, in a scene of its own that the camera sees as in the video.
+From this camera both are right already; what the pictures do not tell is how much farther
+one is than the other, a single number. It comes from their size, if a model of the body
+tells it, from the ground, on which both stand, and from their hands, where they meet. And
+each of them drifts, nearer and farther, which hardly shows alone, but does beside someone
+else: the same hints tell by how much.
+
+Hands meet where the pictures show no gap between the two people, next to a hand of each,
+and where both are about as far. There, the arms are turned for the hands to touch: half of
+the way each. A few frames before and after, they come and go: hands part when the pictures
+show it.
+"""
+
+import logging
+from dataclasses import dataclass, replace
+
+import numpy as np
+from actionmeshv2.representations.gaussians.bodies import (
+    _fades,
+    _swung,
+    Arm,
+    BodyMotion,
+)
+from actionmeshv2.representations.gaussians.cameras import Cameras
+from actionmeshv2.representations.gaussians.gaussians import Gaussians
+from scipy.ndimage import (
+    distance_transform_edt,
+    gaussian_filter1d,
+    label,
+    median_filter,
+)
+from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
+
+logger: logging.Logger = logging.getLogger("actionmeshv2")
+
+SOLID = 0.5  # opacity of the Gaussians that show where someone is
+# How wrong the distance is, as a share of it, from the size of the bodies; and what the
+# distance from the ground depends on: degrees of its slope, height of a foot (in heights
+# of a person)
+BODY, SLOPE, FOOT = 0.07, 2.0, 0.015
+# Frames of a drift in depth; nodes next to one that tell of its size, and the part of the
+# way to them that is along the line of sight, at most
+SLOW, TIES, ACROSS = 4.0, 6, 0.6
+MEETING = 0.06  # heights that the depths of two hands that meet are off
+# Heights between two hands that meet, at most: from one outline to the other in the
+# pictures; from one hand to the other there; in depth, once the scale is known
+GAP, BESIDE, DEEP = 0.012, 0.035, 0.12
+KEPT = 1.6  # times as much in depth while they still touch
+AROUND = 0.08  # heights around the hands where the outlines are compared
+STEADY = 0.045  # heights that a hand moves past another one in a frame, at most
+FURTHEST, TOUCH = 0.2, 0.1  # heights to look for a hand; share of it that touches
+RATHER = 0.02  # weight of the move of a hand, against how far it stays from the other
+SHORT = 3  # frames of a contact that count half
+# A hand that lies on someone: heights that it may be off, that it slides in a frame, and
+# frames that it stays
+ON, STICKS, LONG = 0.1, 0.02, 8
+SOME = 20_000  # Gaussians that show where someone is, for such a hand
+ROUNDS = 5  # of looks at the hands, to place someone
+SHORTEST = 2  # frames of a contact, less is a hand that passes
+HOLE = 3  # frames that a contact may be lost for
+
+
+@dataclass
+class Person:
+    """Someone of a video, animated.
+
+    Attributes:
+        frames: (T,) the same Gaussians at every frame.
+        nodes: (T, K, 3) those that moved them.
+        cameras: Those of the video, in the scene of these Gaussians, Y-up.
+        masks: (T,) (H, W) booleans, where the pictures show this person.
+        arms: See ``follow_arms``; empty if no body tells.
+        body: What a model of the body sees of this person.
+        asset_frame: The frame that shows the pose of the asset.
+    """
+
+    frames: list[Gaussians]
+    nodes: np.ndarray
+    cameras: Cameras
+    masks: list[np.ndarray]
+    arms: list[Arm]
+    body: BodyMotion | None
+    asset_frame: int = 0
+
+
+@dataclass
+class Contact:
+    """Two hands that touch, or one that lies on the other person.
+
+    Attributes:
+        arms: Which arm of the first person, and of the second. None: the body.
+        frames: The first and the last frame.
+    """
+
+    arms: tuple[int | None, int | None]
+    frames: tuple[int, int]
+
+
+def without_drift(person: Person) -> np.ndarray:
+    """(T, 4, 4) similarities that take someone nearer to the camera or farther, seen the
+    same by it, to where the size and the feet are as in the other frames."""
+    count = len(person.frames)
+    depths = np.array(
+        [
+            np.median(_seen(person, _solid(f), t)[:, 2])
+            for t, f in enumerate(person.frames)
+        ]
+    )
+    hints = [_shrunk(person)]
+    if person.body is not None:
+        # Any size, but the same one.
+        fars = np.median(person.body.vertices[:, :, 2], axis=1) / person.body.focals
+        hints.append(np.log(fars / depths))
+    lows = _lows(person, person.cameras.axes[:, :, 1])
+    if lows is not None:
+        hints.append(-np.log(lows))
+    hints = [gaussian_filter1d(h - np.median(h), SLOW, mode="nearest") for h in hints]
+    drift = np.mean(hints, axis=0)
+    factors = np.exp(drift - drift[person.asset_frame])
+    logger.info(
+        f"Drift in depth: {100 * np.abs(factors - 1).max():.1f}% of the distance at most"
+    )
+    out = np.tile(np.eye(4), (count, 1, 1))
+    out[:, :3, :3] *= factors[:, None, None]
+    out[:, :3, 3] = (1 - factors[:, None]) * person.cameras.eyes
+    return out
+
+
+def place_partner(first: Person, second: Person) -> np.ndarray:
+    """(T, 4, 4) similarities that take the second person to the scene of the first."""
+    height = _height(first)
+    guess, sigma = _farther(first, second, height)
+    pairs = _pairs(first, second)
+    distance = _distance(first)
+    own = MEETING * height / distance
+    log, told = guess, []
+    for step in range(ROUNDS if pairs else 0):
+        # Hands that meet tell best how far they are from each other.
+        seen = _to_first(first, second, np.exp(log))
+        reach = FURTHEST if step == 0 else DEEP + MEETING
+        told = []
+        for a, b in pairs:
+            meets, shifts = _meetings(first, seen, a, b, height, reach)
+            for run in _runs(meets):
+                known = shifts[run][np.isfinite(shifts[run])]
+                told.append((np.median(known) / distance, len(known)))
+        if not told:
+            break
+        # An arm that is wrong is so all along: a contact counts once. And some hands only
+        # pass each other: those that the others do not confirm count less.
+        logs = log + np.array([x[0] for x in told])
+        sure = np.array([x[1] / (x[1] + SHORT) for x in told])
+        tried = np.linspace(logs.min(), logs.max(), 101)
+        apart = np.exp(-(((tried[:, None] - logs) / (2 * own)) ** 2) / 2)
+        score = (apart * sure).sum(axis=1) - ((tried - guess) / sigma) ** 2 / 2
+        sure = sure * apart[score.argmax()] / own**2
+        log = (guess / sigma**2 + sure @ logs) / (1 / sigma**2 + sure.sum())
+        left = (1 / sigma**2 + sure.sum()) ** -0.5
+    logger.info(
+        f"The second person is {np.exp(log):.3f} times as far as in its own scene, "
+        f"within {100 * (left if told else sigma):.0f}%"
+        + (f", also from {len(told)} contacts of hands" if told else "")
+    )
+    return _matrices(first, second, np.exp(log))
+
+
+def join_hands(
+    first: Person, second: Person
+) -> tuple[list[Gaussians], list[Gaussians], list[Contact]]:
+    """The Gaussians of two people of the same scene, the arms turned where their hands
+    touch, or lie on the other, and when they do."""
+    height, count = _height(first), len(first.frames)
+    people = [first, second]
+    contacts = []
+    moves = [np.full((len(p.arms), count, 3), np.nan) for p in people]
+    for a, b, run, shifts in _contacts(first, second, height):
+        contacts.append(Contact((a, b), (int(run[0]), int(run[-1]))))
+        for t, value in zip(run, median_filter(shifts, 5, mode="nearest"), strict=True):
+            hand, other = _hand(first, a, t), _hand(second, b, t)
+            away = value * _ray(first.cameras, other.mean(axis=0), t)
+            away = away + _to_touch(hand, other + away)
+            moves[0][a, t], moves[1][b, t] = -away / 2, away / 2
+    joined = [np.isfinite(move[:, :, 0]) for move in moves]
+    told = []
+    for k in range(2):
+        people[k] = _with_hands(people[k], moves[k], told)
+
+    # The other hands may lie on the body, which does not move for them.
+    for k in range(2):
+        person, other = people[k], people[1 - k]
+        moves[k][:] = np.nan
+        for arm in range(len(person.arms)):
+            for run, ways in _rests(person, other, arm, ~joined[k][arm], height):
+                arms = (arm, None) if k == 0 else (None, arm)
+                contacts.append(Contact(arms, (int(run[0]), int(run[-1]))))
+                moves[k][arm, run] = ways
+    for k in range(2):
+        people[k] = _with_hands(people[k], moves[k], told, joined[k])
+    contacts.sort(key=lambda contact: contact.frames)
+    for contact in contacts:
+        names = ["the body" if arm is None else f"hand {arm}" for arm in contact.arms]
+        logger.info(
+            f"{names[0]} of the first person and {names[1]} of the second touch from "
+            f"frame {contact.frames[0]} to {contact.frames[1]}".capitalize()
+        )
+    if told:
+        logger.info(
+            f"Hands moved by {100 * np.mean(told) / height:.1f}% of the height on "
+            f"average to touch, {100 * np.max(told) / height:.1f}% at most"
+        )
+    return people[0].frames, people[1].frames, contacts
+
+
+def _with_hands(
+    person: Person,
+    moves: np.ndarray,
+    told: list[float],
+    kept: np.ndarray | None = None,
+) -> Person:
+    """Someone whose hands moved, slowly before and after.
+
+    Args:
+        moves: (A, T, 3) that of each hand, not a number where it does not have to.
+        told: The lengths of these moves are added to it.
+        kept: (A, T) booleans, where a hand has to stay.
+    """
+    frames = list(person.frames)
+    for k, arm in enumerate(person.arms):
+        known = np.flatnonzero(np.isfinite(moves[k, :, 0]))
+        if not len(known):
+            continue
+        before, after, parts = _fades(len(frames), known)
+        values = np.stack([moves[k, known[x]] for x in (before, after)])
+        total = (parts[..., None] * values).sum(axis=0)
+        if kept is not None:
+            total[kept[k]] = 0
+        for t in np.flatnonzero(total.any(axis=1)):
+            frames[t] = _swung(frames[t], _points(frames[t]), arm, total[t])
+        told += list(np.linalg.norm(total[known], axis=1))
+    return replace(person, frames=frames)
+
+
+# ----------------------------------------------------------------------
+# How far
+# ----------------------------------------------------------------------
+
+
+def _farther(first: Person, second: Person, height: float) -> tuple[float, float]:
+    """The logarithm of how many times farther the second person is than in its own scene,
+    in units of the first, and how wrong it may be."""
+    logs, sigmas = [], []
+    people = (first, second)
+    if first.body is not None and second.body is not None:
+        units = [_unit(p) for p in people]
+        logs.append(np.log(units[0] / units[1]))
+        sigmas.append(BODY)
+        logger.info(f"Bodies: {np.exp(logs[-1]):.3f} times as far")
+    # Both stand on the same ground, but the cameras found from each differ a little.
+    ups = first.cameras.axes[:, :, 1] + second.cameras.axes[:, :, 1]
+    ups /= np.linalg.norm(ups, axis=1, keepdims=True)
+    angle = np.arccos(np.clip(ups[0] @ first.cameras.axes[0][:, 1], -1, 1))
+    grounds = [_ground(p, ups) for p in people]
+    if all(g is not None for g in grounds):
+        (low, far), (other_low, other_far) = grounds
+        slope = np.hypot(np.radians(SLOPE), angle)
+        # An error of the slope moves both, by as much if they are as far.
+        sigma = np.hypot(
+            slope * (far / low - other_far / other_low), 2 * FOOT * height / abs(low)
+        )
+        logs.append(np.log(low / other_low))
+        sigmas.append(max(float(sigma), 0.01))
+        logger.info(
+            f"Ground: {np.exp(logs[-1]):.3f} times as far, within {100 * sigmas[-1]:.0f}%"
+        )
+    if not logs:
+        logger.warning(
+            "Neither bodies nor feet tell how far the second person is from the first: as "
+            "if both were as tall"
+        )
+        return float(np.log(height / _height(second))), 0.1
+    weights = 1 / np.square(sigmas)
+    return float(np.average(logs, weights=weights)), float(weights.sum() ** -0.5)
+
+
+def _unit(person: Person) -> float:
+    """Units of the scene in one of the model of the body, from how far both are."""
+    assert person.body is not None
+    focal = person.cameras.intrinsics[0, 0]
+    ratios = []
+    for t, frame in enumerate(person.frames):
+        depth = np.median(_seen(person, _solid(frame), t)[:, 2])
+        far = np.median(person.body.vertices[t][:, 2]) * focal / person.body.focals[t]
+        ratios.append(depth / far)
+    return float(np.median(ratios))
+
+
+def _shrunk(person: Person) -> np.ndarray:
+    """(T,) the logarithm of how much smaller someone is than in the frame of the asset.
+    Limbs keep their length: to match the pictures, too near means too small."""
+    nodes = person.nodes.astype(float)
+    count = len(nodes)
+    furthest = np.max([cdist(n, n) for n in nodes], axis=0)
+    np.fill_diagonal(furthest, np.inf)
+    ties = np.argsort(furthest, axis=1)[:, :TIES]
+    seen = np.einsum("tij,tkj->tki", person.cameras.axes, nodes)
+    ways = seen[:, ties] - seen[:, :, None]
+    lengths = np.linalg.norm(ways[person.asset_frame], axis=2)
+    deep = np.abs(ways[..., 2])
+    ratios = np.sqrt(
+        np.maximum(lengths**2 - deep**2, 1e-12) / ((ways[..., :2] ** 2).sum(3) + 1e-12)
+    )
+    tells = deep < ACROSS * np.linalg.norm(ways, axis=3)
+    return np.log([np.median(ratios[t][tells[t]]) for t in range(count)])
+
+
+def _lows(person: Person, ups: np.ndarray) -> np.ndarray | None:
+    """(T,) how far below the camera the feet are. None: not in the pictures.
+
+    Args:
+        ups: (T, 3) the normal of the ground, seen from the camera.
+    """
+    known, lows = [], []
+    for t, frame in enumerate(person.frames):
+        mask = person.masks[t]
+        if mask.any() and not mask[-2:].any():
+            points = _seen(person, _solid(frame), t)
+            known.append(t)
+            lows.append(np.quantile(-points @ ups[t], 0.999))
+    if len(known) < len(person.frames) / 4 or min(lows) <= 0:
+        return None
+    return np.interp(np.arange(len(person.frames)), known, lows)
+
+
+def _ground(person: Person, ups: np.ndarray) -> tuple[float, float] | None:
+    """How far below the camera someone stands, and how far along the ground. None: the
+    feet are not in the pictures. See ``_lows``."""
+    lows = _lows(person, ups)
+    if lows is None:
+        return None
+    fars = []
+    for t, frame in enumerate(person.frames):
+        middle = np.median(_seen(person, _solid(frame), t), axis=0)
+        fars.append(np.linalg.norm(middle - (middle @ ups[t]) * ups[t]))
+    return float(np.median(lows)), float(np.median(fars))
+
+
+def _matrices(first: Person, second: Person, ratio: float) -> np.ndarray:
+    """See ``place_partner``: what a camera sees of the second one, farther by a ratio."""
+    views = second.cameras.viewmats.copy()
+    views[:, :3] *= ratio
+    return np.linalg.inv(first.cameras.viewmats) @ views
+
+
+def _to_first(first: Person, second: Person, ratio: float) -> Person:
+    """The second person in the scene of the first: only where the Gaussians are."""
+    frames = []
+    for frame, matrix in zip(
+        second.frames, _matrices(first, second, ratio), strict=True
+    ):
+        points = _points(frame) @ matrix[:3, :3].T + matrix[:3, 3]
+        frames.append(replace(frame, positions=frame.positions.new_tensor(points)))
+    return replace(second, frames=frames, cameras=first.cameras)
+
+
+# ----------------------------------------------------------------------
+# When hands touch
+# ----------------------------------------------------------------------
+
+
+def _contacts(
+    first: Person, second: Person, height: float
+) -> list[tuple[int, int, np.ndarray, np.ndarray]]:
+    """The contacts of hands of two people of the same scene: which arm of each, the frames,
+    and how much farther the second one has to be there for the hands to touch. A hand
+    touches one other at a time."""
+    found = []
+    for a, b in _pairs(first, second):
+        meets, shifts = _meetings(first, second, a, b, height, DEEP)
+        for run in _runs(meets):
+            known = np.isfinite(shifts[run])
+            found.append((a, b, run, np.interp(run, run[known], shifts[run][known])))
+    taken = np.zeros(
+        (2, max(len(first.arms), len(second.arms)), len(first.frames)), bool
+    )
+    out = []
+    for a, b, run, shifts in sorted(found, key=lambda x: -len(x[2])):
+        free = ~(taken[0, a, run] | taken[1, b, run])
+        if not free.all():
+            # What is left beside a longer contact is most often the same hands, passing.
+            continue
+        taken[0, a, run] = taken[1, b, run] = True
+        out.append((a, b, run, shifts))
+    return sorted(out, key=lambda x: tuple(x[2][[0, -1]]))
+
+
+def _meetings(
+    first: Person, second: Person, a: int, b: int, height: float, reach: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """(T,) booleans, whether a hand of each of two people of the same scene seem to touch,
+    and (T,) how much farther the second one has to be for it, where it is known.
+
+    Args:
+        reach: Heights that they may be off in depth.
+    """
+    count = len(first.frames)
+    cameras = first.cameras
+    shifts = np.full(count, np.nan)
+    middles = np.full((count, 2, 3), np.nan)
+    beside = np.zeros(count, bool)
+    for t in range(count):
+        hands = _hand(first, a, t), _hand(second, b, t)
+        seen = [cameras.project(hand, np.full(len(hand), t)) for hand in hands]
+        size = cameras.intrinsics[0, 0] * height / np.median(seen[0][1])
+        middles[t] = [
+            [*np.median(pixels, axis=0) / size, np.median(depths) / height]
+            for pixels, depths in seen
+        ]
+        if cKDTree(seen[0][0]).query(seen[1][0])[0].min() > BESIDE * size:
+            continue
+        beside[t] = _gap(first.masks[t], second.masks[t], seen, AROUND * size) <= max(
+            2.0, GAP * size
+        )
+        if beside[t]:
+            shifts[t] = _shift(hands, _ray(cameras, hands[1].mean(axis=0), t), height)
+    # Hands that touch go together, those that pass each other do not, in depth neither.
+    between = middles[:, 1] - middles[:, 0]
+    passing = np.linalg.norm(np.diff(between, axis=0), axis=1)
+    slowest = np.minimum(np.append(np.inf, passing), np.append(passing, np.inf))
+    off = np.nan_to_num(np.abs(shifts), nan=np.inf) / height
+    maybe = beside & (off < KEPT * reach) & (slowest < STEADY)
+    # Hands that touch do so until the picture, or a sudden move, tells that they part.
+    parts, _ = label(maybe)
+    sure = np.unique(parts[maybe & (off < reach)])
+    return maybe & np.isin(parts, sure), shifts
+
+
+def _rests(
+    person: Person, other: Person, arm: int, free: np.ndarray, height: float
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """When a hand lies on the other person: the frames, and the (R, 3) moves that take it
+    there. It does if it is close, on the side that the pictures tell (it hides the other,
+    or is hidden), and goes with what is under it for some time.
+
+    Args:
+        free: (T,) booleans, where the hand does not touch another one.
+    """
+    count, cameras = len(person.frames), person.cameras
+    moves = np.full((count, 3), np.nan)
+    hands = np.unique(
+        np.concatenate([np.zeros(0, int), *(a.index[a.hand] for a in other.arms)])
+    )
+    solid = (other.frames[0].opacities > SOLID).cpu().numpy()
+    solid[hands] = False
+    index = np.flatnonzero(solid)
+    index = index[:: max(1, len(index) // SOME)]
+    middles, spots = np.empty((count, 3)), np.empty((count, len(index), 3))
+    for t in range(count):
+        hand, body = _hand(person, arm, t), _points(other.frames[t])[index]
+        middles[t], spots[t] = hand.mean(axis=0), body
+        if not free[t]:
+            continue
+        pixels, depths = cameras.project(hand, np.full(len(hand), t))
+        around, deep = cameras.project(body, np.full(len(body), t))
+        size = cameras.intrinsics[0, 0] * height / np.median(depths)
+        away, _ = cKDTree(pixels).query(around, distance_upper_bound=BESIDE * size)
+        under = np.isfinite(away)
+        if under.sum() < 3:
+            continue
+        x, y = np.round(pixels).astype(int).T
+        mask = other.masks[t]
+        inside = (x >= 0) & (y >= 0) & (x < mask.shape[1]) & (y < mask.shape[0])
+        behind = inside.any() and mask[y[inside], x[inside]].mean() > 0.5
+        ray = _ray(cameras, middles[t], t)
+        steps = np.linspace(-ON, ON, 25) * height
+        gaps, _ = cKDTree(body[under]).query(hand[None] + steps[:, None, None] * ray)
+        cost = (np.quantile(gaps, TOUCH, axis=1) / height) ** 2
+        cost += RATHER * (steps / height) ** 2
+        near, far = np.quantile(deep[under], [0.05, 0.95])
+        middle = np.median(depths) + steps
+        wrong = near - middle if behind else middle - (near + far) / 2
+        cost += (np.maximum(wrong, 0) / height) ** 2
+        best = cost.argmin()
+        if 0 < best < len(steps) - 1:
+            moves[t] = steps[best] * ray
+            moves[t] += _to_touch(body[under], hand + moves[t])
+    # Going with the spot that it is on.
+    slow = np.zeros(count, bool)
+    for t in np.flatnonzero(np.isfinite(moves[:, 0])):
+        near = np.argsort(((spots[t] - middles[t] - moves[t]) ** 2).sum(axis=1))[:TIES]
+        for s in (t - 1, t + 1):
+            if 0 <= s < count:
+                gone = middles[s] - middles[t]
+                gone = gone - (spots[s, near] - spots[t, near]).mean(axis=0)
+                slow[t] |= np.linalg.norm(gone) < STICKS * height
+    out = []
+    for run in _runs(slow & np.isfinite(moves[:, 0])):
+        if len(run) < LONG or not free[run].all():
+            continue
+        known = np.isfinite(moves[run, 0])
+        ways = [np.interp(run, run[known], moves[run, i][known]) for i in range(3)]
+        out.append((run, median_filter(np.stack(ways, 1), (5, 1), mode="nearest")))
+    return out
+
+
+def _gap(
+    mask: np.ndarray,
+    other: np.ndarray,
+    seen: list[tuple[np.ndarray, np.ndarray]],
+    around: float,
+) -> float:
+    """Pixels between the outlines of two people next to their hands; 0 if one of them hides
+    the hand of the other: the picture does not tell."""
+    for (pixels, _), over in zip(seen, (other, mask), strict=True):
+        x, y = np.round(pixels).astype(int).T
+        inside = (x >= 0) & (y >= 0) & (x < over.shape[1]) & (y < over.shape[0])
+        if not inside.any():
+            return np.inf
+        if over[y[inside], x[inside]].mean() > 0.5:
+            return 0.0
+    middle = np.mean([np.median(pixels, axis=0) for pixels, _ in seen], axis=0)
+    span = max(np.ptp(np.concatenate([p for p, _ in seen]), axis=0).max() / 2, around)
+    left, top = np.maximum(np.floor(middle - span).astype(int), 0)
+    right, bottom = np.ceil(middle + span).astype(int) + 1
+    parts = [m[top:bottom, left:right] for m in (mask, other)]
+    if not all(part.any() for part in parts):
+        return np.inf
+    return float(distance_transform_edt(~parts[1])[parts[0]].min())
+
+
+def _shift(
+    hands: tuple[np.ndarray, np.ndarray], ray: np.ndarray, height: float
+) -> float:
+    """How far to move the second hand along a line of sight for it to touch the first;
+    not a number if it is farther than what is looked at."""
+    steps = np.linspace(-FURTHEST, FURTHEST, 41) * height
+    tree = cKDTree(hands[0])
+    moved = hands[1][None] + steps[:, None, None] * ray
+    gaps = np.quantile(tree.query(moved)[0], TOUCH, axis=1) / height
+    best = (gaps**2 + RATHER * (steps / height) ** 2).argmin()
+    return float(steps[best]) if 0 < best < len(steps) - 1 else np.nan
+
+
+def _to_touch(hand: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """(3,) the shortest move of the second hand for some of it to lie on the first."""
+    gaps, nearest = cKDTree(hand).query(other)
+    some = gaps <= np.quantile(gaps, TOUCH)
+    return (hand[nearest[some]] - other[some]).mean(axis=0)
+
+
+def _runs(meets: np.ndarray) -> list[np.ndarray]:
+    """The frames of each contact, without the holes."""
+    known = np.flatnonzero(meets)
+    if not len(known):
+        return []
+    parts = np.split(known, np.flatnonzero(np.diff(known) > HOLE + 1) + 1)
+    parts = [np.arange(part[0], part[-1] + 1) for part in parts]
+    return [part for part in parts if len(part) >= SHORTEST]
+
+
+def _pairs(first: Person, second: Person) -> list[tuple[int, int]]:
+    return [(a, b) for a in range(len(first.arms)) for b in range(len(second.arms))]
+
+
+# ----------------------------------------------------------------------
+# Points
+# ----------------------------------------------------------------------
+
+
+def _points(frame: Gaussians) -> np.ndarray:
+    return frame.positions.double().cpu().numpy()
+
+
+def _solid(frame: Gaussians) -> np.ndarray:
+    return _points(frame)[(frame.opacities > SOLID).cpu().numpy()]
+
+
+def _hand(person: Person, arm: int, t: int) -> np.ndarray:
+    """(N, 3) the Gaussians of a hand."""
+    limb, frame = person.arms[arm], person.frames[t]
+    index = limb.index[limb.hand]
+    solid = (frame.opacities > SOLID).cpu().numpy()[index]
+    return _points(frame)[index[solid]]
+
+
+def _seen(person: Person, points: np.ndarray, t: int) -> np.ndarray:
+    """(N, 3) points in the frame of the camera."""
+    view = person.cameras.viewmats[t]
+    return points @ view[:3, :3].T + view[:3, 3]
+
+
+def _ray(cameras: Cameras, point: np.ndarray, t: int) -> np.ndarray:
+    away = point - cameras.eyes[t]
+    return away / np.linalg.norm(away)
+
+
+def _distance(person: Person) -> float:
+    """How far the camera is, on average."""
+    depths = [
+        np.median(_seen(person, _points(f), t)[:, 2])
+        for t, f in enumerate(person.frames)
+    ]
+    return float(np.mean(depths))
+
+
+def _height(person: Person) -> float:
+    return float(np.ptp(_solid(person.frames[person.asset_frame])[:, 1]))

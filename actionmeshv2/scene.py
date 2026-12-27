@@ -8,12 +8,15 @@ the scene by its picture in the first frame (``matching``), and followed through
 (``tracking``); last, these arms reach a ball that they hold. Everything is in the frame of
 the main asset: Y-up, seen from the front (+Z) in the frame of the video that shows its
 pose. The camera may move, if another tool tells how (``cameras``).
+
+A second person, who moves too, is animated alone the same way, then put beside the first,
+and their hands taken to each other where they touch (``partners``).
 """
 
 import json
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import torch
@@ -37,6 +40,13 @@ from actionmeshv2.representations.gaussians.gaussians import (
     save_ply,
 )
 from actionmeshv2.representations.gaussians.matching import match_camera, match_object
+from actionmeshv2.representations.gaussians.partners import (
+    Contact,
+    join_hands,
+    Person,
+    place_partner,
+    without_drift,
+)
 from actionmeshv2.representations.gaussians.representation import GaussiansAnimation
 from actionmeshv2.representations.gaussians.tilt import set_level, tilt_of
 from actionmeshv2.representations.gaussians.tracking import is_ball, Track, track_object
@@ -68,6 +78,27 @@ class SceneObject:
 
 
 @dataclass
+class Partner:
+    """A second person of a scene.
+
+    Attributes:
+        asset: PLY file, posed as frame ``asset_frame``, Y-up, of any size.
+        masks: (T,) (H, W) booleans, where the video shows this person.
+        body: What a model of the human body sees of this person. Hands only join if both
+            people have one.
+        asset_frame: See ``animate_scene``; it may be another one than for the first.
+        touch: Whether hands that meet in the pictures touch. If not, they only pass in
+            front of each other.
+    """
+
+    asset: str
+    masks: list[np.ndarray]
+    body: BodyMotion | None = None
+    asset_frame: int = 0
+    touch: bool = True
+
+
+@dataclass
 class Scene:
     """Result of ``animate_scene``.
 
@@ -79,6 +110,9 @@ class Scene:
         cameras: The camera of the video, at every frame.
         size: Width and height of its pictures.
         asset_frame: The frame that shows the main asset in its own pose.
+        partner: The animation of a second person, if any.
+        partner_name: Of the files.
+        contacts: When hands of the two touch.
     """
 
     name: str
@@ -88,20 +122,26 @@ class Scene:
     cameras: Cameras
     size: tuple[int, int]
     asset_frame: int = 0
+    partner: GaussiansAnimation | None = None
+    partner_name: str = ""
+    contacts: list[Contact] = field(default_factory=list)
 
     def frame(self, t: int) -> Gaussians:
-        """All the Gaussians of a frame, the main asset first."""
+        """All the Gaussians of a frame, the main asset first, then the second person."""
         parts = [self.main.frames[t]]
+        if self.partner is not None:
+            parts.append(self.partner.frames[t])
         for item, track in zip(self.objects, self.tracks, strict=True):
             parts.append(_moved(item.gaussians, track.matrices[t]))
         return _joined(parts)
 
     def save(self, output_dir: str) -> None:
-        """Write ``scene/frame_###.ply`` (everything), a folder for the main asset (see
-        ``GaussiansAnimation.save``) and one for each object (``asset.ply`` and
+        """Write ``scene/frame_###.ply`` (everything), a folder for the main asset, and for a
+        second person (see ``GaussiansAnimation.save``), one for each object (``asset.ply`` and
         ``nodes.npz``, as those of an animation), and ``scene.json``: the camera (that
-        of the frame of the asset, and that of every frame), and the place of each object
-        at every frame."""
+        of the frame of the asset, and that of every frame), the place of each object at
+        every frame, and when hands touch. The nodes of a second person turn from its pose
+        in the scene at the frame of its asset."""
         os.makedirs(os.path.join(output_dir, "scene"), exist_ok=True)
         for t in range(len(self.main.frames)):
             path = os.path.join(output_dir, "scene", f"frame_{t:03d}.ply")
@@ -117,6 +157,13 @@ class Scene:
             "asset_frame": self.asset_frame,
             "objects": {},
         }
+        if self.partner is not None:
+            self.partner.save(os.path.join(output_dir, self.partner_name))
+            report["partner"] = self.partner_name
+            report["contacts"] = [
+                {"arms": contact.arms, "frames": contact.frames}
+                for contact in self.contacts
+            ]
         for item, track in zip(self.objects, self.tracks, strict=True):
             folder = os.path.join(output_dir, item.name)
             os.makedirs(folder, exist_ok=True)
@@ -174,8 +221,10 @@ def animate_scene(
     motion: CameraMotion | None = None,
     body: BodyMotion | None = None,
     tilt: float | None = None,
+    partner: Partner | None = None,
 ) -> Scene:
-    """Animate an asset, and rigid objects beside it, to follow a video of all of them.
+    """Animate an asset, and rigid objects or another person beside it, to follow a video
+    of all of them.
 
     Args:
         amv2: The pipeline, for 3D Gaussians that are skinned (``GaussiansConfig.skin``).
@@ -195,65 +244,56 @@ def animate_scene(
             (below: negative): the scene is turned for it, and the main asset straightened
             as far as the body tells that its shape is wrong. None: the camera is where
             the asset looks right.
+        partner: Someone who moves beside the main asset, a person too.
     """
+    if partner is not None and objects:
+        raise ValueError("a scene has rigid objects or a second person, not both yet")
     for item in objects:
         if not item.masks[0].any():
             raise ValueError(f"{item.name} is not seen in the first frame")
-    alone = [_masked(frame, mask) for frame, mask in zip(frames, masks, strict=True)]
-    crops = preprocess_frames(alone, lambda frame: frame)
-    animation = amv2.animate(crops, asset, asset_frame)
-    assert isinstance(animation, GaussiansAnimation)
-
     device = amv2.device
-    around = _any([item.masks[asset_frame] for item in objects])
-    posed = animation.frames[asset_frame].to(device)
-    camera, overlap = match_camera(posed, alone[asset_frame], around, fov)
-    _check("the main asset", overlap, asset_frame)
-    cameras = Cameras.still(camera, len(frames))
-    if motion is not None:
-        cameras = moving(motion, camera, asset_frame, posed, masks[asset_frame])
-        _undo(animation, cameras.as_if_still(asset_frame))
-    arms: list[Arm] = []
-    if body is not None:
-        animation.frames, animation.node_positions, animation.node_rotations, arms = (
-            follow_arms(
-                animation.frames,
-                animation.node_positions,
-                animation.node_rotations,
-                body,
-                cameras,
-                asset_frame,
-            )
+    video = _Video(frames, fov, motion, follow)
+    others = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
+    if partner is not None:
+        others = partner.masks
+    animation, cameras, arms = _animated(
+        amv2, video, asset, masks, others, asset_frame, body, tilt
+    )
+    name = os.path.splitext(os.path.basename(asset))[0]
+    size = frames[0].size
+    if partner is not None:
+        there = partner.asset_frame
+        if tilt is not None:
+            tilt = tilt_of(cameras[there])
+        second, second_cameras, second_arms = _animated(
+            amv2, video, partner.asset, partner.masks, masks, there, partner.body, tilt
         )
-    if follow:
-        others = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
-        animation.frames, animation.node_positions, animation.node_rotations = (
-            follow_video(
-                animation.frames,
-                animation.node_positions,
-                animation.node_rotations,
-                alone,
-                others,
-                cameras,
-                asset_frame,
-                device,
-            )
-        )
-    if tilt is not None:
-        # Last: to follow the pictures sets some of the depths right.
-        (
-            animation.frames,
-            animation.node_positions,
-            animation.node_rotations,
+        people = [
+            Person(
+                [], animation.node_positions, cameras, masks, arms, body, asset_frame
+            ),
+            Person(
+                [],
+                second.node_positions,
+                second_cameras,
+                partner.masks,
+                second_arms,
+                partner.body,
+                there,
+            ),
+        ]
+        contacts = _together([animation, second], people, partner.touch)
+        return Scene(
+            name,
+            animation,
+            [],
+            [],
             cameras,
-        ) = set_level(
-            animation.frames,
-            animation.node_positions,
-            animation.node_rotations,
-            cameras,
+            size,
             asset_frame,
-            tilt,
-            body,
+            second,
+            os.path.splitext(os.path.basename(partner.asset))[0],
+            contacts,
         )
     main = animation.frames[0].to(device)
     tracks = []
@@ -285,9 +325,123 @@ def animate_scene(
             )
         if arms:
             _reach(animation, arms, gaussians, tracks[-1], cameras, masks)
-    name = os.path.splitext(os.path.basename(asset))[0]
-    size = frames[0].size
     return Scene(name, animation, objects, tracks, cameras, size, asset_frame)
+
+
+@dataclass
+class _Video:
+    """What is known of the whole video: see ``animate_scene``."""
+
+    frames: list[Image.Image]
+    fov: float
+    motion: CameraMotion | None
+    follow: bool
+
+
+def _animated(
+    amv2: ActionMeshV2,
+    video: _Video,
+    asset: str,
+    masks: list[np.ndarray],
+    others: list[np.ndarray],
+    asset_frame: int,
+    body: BodyMotion | None,
+    tilt: float | None,
+) -> tuple[GaussiansAnimation, Cameras, list[Arm]]:
+    """An asset that deforms, animated alone, the cameras that see it as in the video, and
+    its arms if a body tells where they are. See ``animate_scene``.
+
+    Args:
+        others: (T,) (H, W) booleans, where something else may hide it.
+    """
+    frames, device = video.frames, amv2.device
+    alone = [_masked(frame, mask) for frame, mask in zip(frames, masks, strict=True)]
+    crops = preprocess_frames(alone, lambda frame: frame)
+    animation = amv2.animate(crops, asset, asset_frame)
+    assert isinstance(animation, GaussiansAnimation)
+
+    posed = animation.frames[asset_frame].to(device)
+    camera, overlap = match_camera(
+        posed, alone[asset_frame], others[asset_frame], video.fov
+    )
+    _check(os.path.splitext(os.path.basename(asset))[0], overlap, asset_frame)
+    cameras = Cameras.still(camera, len(frames))
+    if video.motion is not None:
+        cameras = moving(video.motion, camera, asset_frame, posed, masks[asset_frame])
+        _carry(animation, cameras.as_if_still(asset_frame), asset_frame)
+    arms: list[Arm] = []
+    if body is not None:
+        animation.frames, animation.node_positions, animation.node_rotations, arms = (
+            follow_arms(
+                animation.frames,
+                animation.node_positions,
+                animation.node_rotations,
+                body,
+                cameras,
+                asset_frame,
+            )
+        )
+    if video.follow:
+        animation.frames, animation.node_positions, animation.node_rotations = (
+            follow_video(
+                animation.frames,
+                animation.node_positions,
+                animation.node_rotations,
+                alone,
+                others,
+                cameras,
+                asset_frame,
+                device,
+            )
+        )
+    if tilt is not None:
+        # Last: to follow the pictures sets some of the depths right.
+        (
+            animation.frames,
+            animation.node_positions,
+            animation.node_rotations,
+            cameras,
+        ) = set_level(
+            animation.frames,
+            animation.node_positions,
+            animation.node_rotations,
+            cameras,
+            asset_frame,
+            tilt,
+            body,
+        )
+    return animation, cameras, arms
+
+
+def _together(
+    animations: list[GaussiansAnimation], people: list[Person], touch: bool
+) -> list[Contact]:
+    """Put a second person into the scene of the first, in place, their hands where they
+    touch, and tell when they do."""
+
+    def now(k: int) -> Person:
+        animation = animations[k]
+        return replace(
+            people[k], frames=animation.frames, nodes=animation.node_positions
+        )
+
+    for k, person in enumerate(people):
+        _carry(animations[k], without_drift(now(k)), person.asset_frame)
+    first, second = people
+    if not touch:
+        people = [replace(person, arms=[]) for person in people]
+    _carry(animations[1], place_partner(now(0), now(1)), second.asset_frame)
+    if not touch:
+        return []
+    if not (first.arms and second.arms):
+        logger.warning("Hands do not join without a body for both people (--body)")
+        return []
+    people[1] = replace(second, cameras=first.cameras)
+    before = [animation.frames for animation in animations]
+    animations[0].frames, animations[1].frames, contacts = join_hands(now(0), now(1))
+    for animation, old in zip(animations, before, strict=True):
+        _nodes_with(animation, old)
+    return contacts
 
 
 def _reach(
@@ -310,6 +464,11 @@ def _reach(
     animation.frames = reach(
         before, arms, places, length, track.held, track.covered, cameras, masks
     )
+    _nodes_with(animation, before)
+
+
+def _nodes_with(animation: GaussiansAnimation, before: list[Gaussians]) -> None:
+    """Move the nodes, in place, as the Gaussians that carry them moved since ``before``."""
     index = torch.from_numpy(np.asarray(animation.node_indices)).long()
     positions, rotations = animation.node_positions, animation.node_rotations
     for t, (old, new) in enumerate(zip(before, animation.frames, strict=True)):
@@ -325,13 +484,18 @@ def _reach(
         rotations[t] = turned.astype(rotations.dtype)
 
 
-def _undo(animation: GaussiansAnimation, matrices: np.ndarray) -> None:
-    """Take the motion of the camera out of an animation: ActionMeshV2 does not know of
-    it, and gives it to the asset.
+def _carry(
+    animation: GaussiansAnimation, matrices: np.ndarray, asset_frame: int
+) -> None:
+    """Take an animation elsewhere, in place.
 
     Args:
-        matrices: (T, 4, 4) motions, to apply to the frames (``Cameras.as_if_still``).
+        matrices: (T, 4, 4) similarities, to apply to the frames: what takes the motion of
+            the camera out (``Cameras.as_if_still``), as ActionMeshV2 does not know of it,
+            and gives it to the asset; or to the scene of someone else.
+        asset_frame: The frame that the rotations of the nodes start from.
     """
+    sizes = np.linalg.norm(matrices[:, :3, 0], axis=1)
     turns, moves = matrices[:, :3, :3], matrices[:, None, :3, 3]
     animation.frames = [
         frame.transformed(torch.from_numpy(matrix))
@@ -341,7 +505,9 @@ def _undo(animation: GaussiansAnimation, matrices: np.ndarray) -> None:
     animation.node_positions = (
         np.einsum("tij,tkj->tki", turns, positions) + moves
     ).astype(positions.dtype)
-    animation.node_rotations = (turns[:, None] @ rotations).astype(rotations.dtype)
+    turns = (turns / sizes[:, None, None])[:, None]
+    turned = turns @ rotations @ turns[asset_frame].swapaxes(1, 2)
+    animation.node_rotations = turned.astype(rotations.dtype)
 
 
 def load_object(path: str) -> Gaussians:

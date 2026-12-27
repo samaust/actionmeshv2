@@ -335,41 +335,12 @@ def reach(
         known = np.flatnonzero(np.isfinite(moves[a, :, 0]))
         if not len(known):
             continue
-        # Slowly to it before, and back after.
-        times = np.arange(count)
-        after = np.searchsorted(known, times).clip(0, len(known) - 1)
-        before = np.searchsorted(known, times, side="right").clip(1) - 1
-        apart = np.stack([times - known[before], known[after] - times])
-        parts = np.where(apart < 0, 0, (1 - apart / FADE).clip(0))
-        parts /= np.maximum(parts.sum(axis=0), 1)
+        before, after, parts = _fades(count, known)
         values = np.stack([moves[a, known[x]] for x in (before, after)])
         total = (parts[..., None] * values).sum(axis=0)
-        index = torch.from_numpy(arm.index)
         for t in np.flatnonzero(total.any(axis=1)):
-            now = points[t][arm.index]
-            root = now[(arm.share > 0.3) & (arm.share < 0.9)]
-            shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
-            if arm.fingers is None:
-                hand = now[arm.hand].mean(axis=0)
-            else:
-                hand = wrist(now, arm.fingers)
-            goal = hand + total[t]
-            turn = _towards(hand - shoulder, goal - shoulder)
-            longer = np.linalg.norm(goal - shoulder) / np.linalg.norm(hand - shoulder)
-            longer = np.clip(longer, 1 / LONGER, LONGER)
-            goals = shoulder + longer * (now - shoulder) @ turn.T
+            out[t] = _swung(out[t], points[t], arm, total[t])
             told.append(np.linalg.norm(total[t]))
-            loose = arm.share
-            if arm.fingers is not None:
-                # The picture shows well how the hand is turned: it stays so.
-                whole = arm.fingers.whole
-                away = shoulder + longer * turn @ (hand - shoulder) - hand
-                goals += whole[:, None] * (now + away - goals)
-                loose = arm.share * (1 - whole)
-            goals = now + arm.share[:, None] * (goals - now)
-            turns = loose[:, None] * Rotation.from_matrix(turn).as_rotvec()
-            turns = Rotation.from_rotvec(turns).as_matrix()
-            out[t] = _placed_at(out[t], index, goals, turns)
         if arm.fingers is not None:
             _hold(
                 out,
@@ -389,6 +360,54 @@ def reach(
             f"on average to touch it, {np.max(told) / length:.2f} at most"
         )
     return out
+
+
+def _fades(count: int, known: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """How a move that is known at (K,) frames goes on in all of them: slowly to it before,
+    and back after. (T,) and (T,) which of these frames come before and after each, and
+    (2, T) how much of the move of each it has."""
+    times = np.arange(count)
+    after = np.searchsorted(known, times).clip(0, len(known) - 1)
+    before = np.searchsorted(known, times, side="right").clip(1) - 1
+    apart = np.stack([times - known[before], known[after] - times])
+    parts = np.where(apart < 0, 0, (1 - apart / FADE).clip(0))
+    parts /= np.maximum(parts.sum(axis=0), 1)
+    return before, after, parts
+
+
+def _swung(
+    frame: Gaussians, points: np.ndarray, arm: Arm, move: np.ndarray
+) -> Gaussians:
+    """A frame with an arm turned about the shoulder, and made a bit longer or shorter, to
+    move its hand.
+
+    Args:
+        points: (N, 3) the Gaussians of the frame, those of the arm where it starts from.
+        move: (3,) that of the hand.
+    """
+    now = points[arm.index]
+    root = now[(arm.share > 0.3) & (arm.share < 0.9)]
+    shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
+    if arm.fingers is None:
+        hand = now[arm.hand].mean(axis=0)
+    else:
+        hand = wrist(now, arm.fingers)
+    goal = hand + move
+    turn = _towards(hand - shoulder, goal - shoulder)
+    longer = np.linalg.norm(goal - shoulder) / np.linalg.norm(hand - shoulder)
+    longer = np.clip(longer, 1 / LONGER, LONGER)
+    goals = shoulder + longer * (now - shoulder) @ turn.T
+    loose = arm.share
+    if arm.fingers is not None:
+        # The picture shows well how the hand is turned: it stays so.
+        whole = arm.fingers.whole
+        away = shoulder + longer * turn @ (hand - shoulder) - hand
+        goals += whole[:, None] * (now + away - goals)
+        loose = arm.share * (1 - whole)
+    goals = now + arm.share[:, None] * (goals - now)
+    turns = loose[:, None] * Rotation.from_matrix(turn).as_rotvec()
+    turns = Rotation.from_rotvec(turns).as_matrix()
+    return _placed_at(frame, torch.from_numpy(arm.index), goals, turns)
 
 
 def _tips(

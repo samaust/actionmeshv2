@@ -335,6 +335,58 @@ The output has `scene/frame_###.ply` (everything), a folder per asset with its `
 nodes each), and `scene.json`: the camera and the place of each object at every frame, when it is held,
 and when it bounces.
 
+### Two people who touch each other
+
+For two people who meet, shake hands or dance, give one splat for each, with their masks, and what a
+model of the human body sees of each (the file of `--body` above, with `bones` and `parents`):
+
+```bash
+python inference/scene_to_4d.py --input video.mp4 \
+  --asset one.ply --masks masks/one --body one.npz --asset_frame 14 \
+  --partner other.ply masks/other other.npz --partner_frame 4 \
+  --fov 60 --output output/handshake
+```
+
+Experimental, and tested on renders only so far.
+
+- **Each alone.** Both are animated and corrected with the video as a character alone is, the other
+  masked out. `--camera` and `--camera_tilt` are for both, but were not tested with two people yet.
+- **How far.** The camera then sees both as in the video, whatever the distance of the second one: this
+  single number comes from the ground that both stand on, if their feet are in the pictures, from the size
+  of the two bodies, and from the hands that meet. Each of them also drifts in depth, by some centimeters:
+  this is reduced the same way.
+- **Contact and release.** Two hands touch from when the pictures show no gap between the two people next to
+  them until they show one, or until one hand suddenly moves away from the other, if they are about as far.
+  Both arms turn at the shoulder, half of the way each, for the hands to meet, and come back over 5 frames.
+  A hand may also lie on the other person (a back, a shoulder): it does if it stays next to the same spot for
+  8 frames, and only this arm moves. `contacts` in `scene.json` has the frames of each contact, and the arms:
+  numbers, or `null` for the body.
+- **`--asset_frame` and `--partner_frame`**: take frames where the arms are away from the body and nothing
+  hides them. If a hand hangs against the trousers in this frame, ActionMeshV2 ties some of the cloth to it:
+  6% of the clothes went with the arms in a rendered dance, 0.3% with better frames.
+- **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
+  touch to a single camera, and are joined. This option keeps them apart.
+- Not both `--partner` and `--object` yet. Fingers do not close on the other hand, and nothing keeps bodies
+  from entering each other.
+
+On four rendered scenes (two avatars moved by paired recordings of the
+[CMU motion capture database](http://mocap.cs.cmu.edu/), their hands then brought into contact, 46 to 72 frames
+at 25 per second, a still camera at 5 to 6 m), on a CPU. ActionMeshV2 and the model of the body are replaced by
+the true motion with errors: drifts of 5 cm or so in depth, arms 5 to 7 degrees off, forearms folded where the
+other person hides the hand, bodies 3 to 5% too large or too small. The whole command:
+
+| | Hands from each other in contact | One person from the other | Contact found (true) |
+|---|---|---|---|
+| Handshake | 0.1 cm | 11 cm off | 18-41 (18-41) |
+| High-five | 0.1 cm | 8 cm off | 24-27 (24-27) |
+| Dance, both hands held | 0.2 / 0.3 cm | 14 cm off | 10-52, 12-46 (11-53, 12-47) |
+| Dance, a hand on the side and one on the arm | 0.1 / 0.2 / 0.2 cm | 7 cm off | 11-52, 15-40, 15-43 (11-53, 14-44, 14-45) |
+
+With three sets of errors for each scene (and the true cameras), all 21 contacts are found: hand to hand, they start
+and end within 1 frame; on the body, they start 1 frame late and end up to 4 early. One contact that does not exist is
+found, in the last 2 frames of a clip. What is left between the two people is almost all in depth, where it does not
+show in the pictures. The hands meet, but both may be 3 to 15 cm from their true place, as the arms of the body are.
+
 ### Python
 
 ```python

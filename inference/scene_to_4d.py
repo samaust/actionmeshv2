@@ -4,18 +4,24 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Animate a character and the rigid objects that it holds or throws, from one video.
+"""Animate a character and the rigid objects that it holds or throws, or two people who may
+touch each other, from one video.
 
     python inference/scene_to_4d.py --input video.mp4 \\
         --asset character.ply --masks masks/character \\
         --object football.ply masks/football --fov 60 --output output/throw
 
-The character is posed as the first frame, or as --asset_frame, Y-up; an object can have any orientation,
-place and size. Masks are images, one per frame (white: seen), or a video, e.g. from
-SAM 2. If the camera moves, give its motion, found by ViPE, with --camera.
+    python inference/scene_to_4d.py --input video.mp4 \\
+        --asset one.ply --masks masks/one --body one.npz \\
+        --partner other.ply masks/other other.npz --fov 60 --output output/handshake
+
+The character is posed as the first frame, or as --asset_frame, Y-up; an object can have
+any orientation, place and size; a second person, any size. Masks are images, one per frame
+(white: seen), or a video, e.g. from SAM 2. If the camera moves, give its motion, found by
+ViPE, with --camera.
 
 Writes output/scene/frame_###.ply (everything), a folder per asset with its nodes.npz,
-and output/scene.json (camera, and place of the objects, at every frame).
+and output/scene.json (camera, and place of the objects, at every frame; when hands touch).
 """
 
 import argparse
@@ -30,7 +36,7 @@ from actionmeshv2.representations.gaussians.representation import (
     check_gaussians_file,
     GaussiansConfig,
 )
-from actionmeshv2.scene import animate_scene, load_object, SceneObject
+from actionmeshv2.scene import animate_scene, load_object, Partner, SceneObject
 from actionmeshv2.video import load_frames
 
 logger: logging.Logger = logging.getLogger("actionmeshv2")
@@ -57,12 +63,26 @@ def _parser() -> argparse.ArgumentParser:
     files.add_argument(
         "--object",
         action="append",
-        required=True,
+        default=[],
         nargs="+",
         metavar=("ASSET MASKS", "SIZE"),
         help="3D Gaussians (PLY) of a rigid object, and its masks; then its longest "
         "dimension, in units of --asset, if it touches nothing in the first frame. "
         "Once for each object",
+    )
+    files.add_argument(
+        "--partner",
+        nargs="+",
+        metavar=("ASSET MASKS", "BODY"),
+        help="3D Gaussians (PLY) of a second person, Y-up, and the masks; then the file "
+        "for this person like that of --body: with both, the hands of the two join where "
+        "they touch (experimental; not with --object)",
+    )
+    files.add_argument(
+        "--partner_frame",
+        type=int,
+        help="Frame of the video that shows the pose of --partner (default: as "
+        "--asset_frame)",
     )
     files.add_argument("--output", required=True, help="Output folder")
 
@@ -100,6 +120,13 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Keep the motion of the character as ActionMeshV2 generates it, instead of "
         "moving it to match its outline and colors in the video",
+    )
+
+    video.add_argument(
+        "--no_touch",
+        action="store_true",
+        help="The hands of --partner only pass in front of those of the character, or "
+        "behind, where they meet in the video",
     )
 
     models = parser.add_argument_group("models")
@@ -143,15 +170,17 @@ def _load_masks(path: str, args: argparse.Namespace, size: tuple) -> list[np.nda
     return masks
 
 
-def _asset_frame(args: argparse.Namespace, count: int) -> int:
-    """--asset_frame among the ``count`` frames used."""
-    if args.asset_frame is None:
+def _frame_used(
+    args: argparse.Namespace, count: int, frame: int | None, option: str
+) -> int:
+    """The frame of an asset among the ``count`` frames used."""
+    if frame is None:
         return 0
-    index, rest = divmod(args.asset_frame - args.start_frame, args.stride)
+    index, rest = divmod(frame - args.start_frame, args.stride)
     if rest or not 0 <= index < count:
         last = args.start_frame + (count - 1) * args.stride
         raise ValueError(
-            f"--asset_frame {args.asset_frame} is not used: frames {args.start_frame} "
+            f"{option} {frame} is not used: frames {args.start_frame} "
             f"to {last}, every {args.stride}"
         )
     return index
@@ -159,7 +188,12 @@ def _asset_frame(args: argparse.Namespace, count: int) -> int:
 
 def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
+    if bool(args.object) == bool(args.partner):
+        parser.error("give either --object or --partner")
+    if args.partner and len(args.partner) not in (2, 3):
+        parser.error("--partner takes an asset, its masks, and a body")
     check_gaussians_file(args.asset)
     objects = []
     for path, *_ in args.object:
@@ -170,7 +204,7 @@ def main() -> None:
         raise ValueError(
             f"at least {window_size} frames are needed: {len(frames)} read"
         )
-    asset_frame = _asset_frame(args, len(frames))
+    asset_frame = _frame_used(args, len(frames), args.asset_frame, "--asset_frame")
     size = frames[0].size
     masks = _load_masks(args.masks, args, size)
     for path, folder, *rest in args.object:
@@ -178,21 +212,40 @@ def main() -> None:
         seen = _load_masks(folder, args, size)
         length = float(rest[0]) if rest else None
         objects.append(SceneObject(name, load_object(path), seen, length))
+    used = args.start_frame + args.stride * np.arange(len(frames))
     motion = None
     if args.camera is not None:
-        used = args.start_frame + args.stride * np.arange(len(frames))
         video = os.path.splitext(os.path.basename(os.path.normpath(args.input)))[0]
         motion = load_vipe(args.camera, used, video)
     body = None
     if args.body is not None:
-        used = args.start_frame + args.stride * np.arange(len(frames))
         body = load_body(args.body, used)
+    partner = None
+    if args.partner:
+        path, folder, *rest = args.partner
+        check_gaussians_file(path)
+        there = asset_frame
+        if args.partner_frame is not None:
+            there = _frame_used(
+                args, len(frames), args.partner_frame, "--partner_frame"
+            )
+        partner = Partner(
+            path,
+            _load_masks(folder, args, size),
+            load_body(rest[0], used) if rest else None,
+            there,
+            not args.no_touch,
+        )
     fov = args.fov or (60.0 if motion is None else motion.fov)
     names = [os.path.splitext(os.path.basename(args.asset))[0]]
     names += [item.name for item in objects]
+    counts = [len(masks), *(len(item.masks) for item in objects)]
+    if partner is not None:
+        names.append(os.path.splitext(os.path.basename(partner.asset))[0])
+        counts.append(len(partner.masks))
     if len({*names, "scene"}) <= len(names):
         raise ValueError(f"the files of the assets need different names: {names}")
-    for name, count in zip(names, [len(masks), *(len(o.masks) for o in objects)]):
+    for name, count in zip(names, counts):
         if count != len(frames):
             raise ValueError(f"{name}: {count} masks for {len(frames)} frames")
 
@@ -221,6 +274,7 @@ def main() -> None:
         motion,
         body,
         args.camera_tilt,
+        partner,
     )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")
