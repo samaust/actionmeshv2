@@ -38,7 +38,7 @@ from actionmeshv2.representations.gaussians.gaussians import (
 )
 from actionmeshv2.representations.gaussians.matching import match_camera, match_object
 from actionmeshv2.representations.gaussians.representation import GaussiansAnimation
-from actionmeshv2.representations.gaussians.tilt import straighten, tilt_of
+from actionmeshv2.representations.gaussians.tilt import set_level, tilt_of
 from actionmeshv2.representations.gaussians.tracking import is_ball, Track, track_object
 from actionmeshv2.video import on_white, preprocess_frames
 from PIL import Image
@@ -192,33 +192,42 @@ def animate_scene(
         body: What a model of the human body sees of the main asset, a person, over the
             same frames: its arms follow it, also where the objects hide them.
         tilt: Degrees that the camera of frame ``asset_frame`` looks above the horizon
-            (below: negative): the main asset is made upright for it. None: the camera
-            is where the asset looks right.
+            (below: negative): the scene is turned for it, and the main asset straightened
+            as far as the body tells that its shape is wrong. None: the camera is where
+            the asset looks right.
     """
     for item in objects:
         if not item.masks[0].any():
             raise ValueError(f"{item.name} is not seen in the first frame")
     alone = [_masked(frame, mask) for frame, mask in zip(frames, masks, strict=True)]
     crops = preprocess_frames(alone, lambda frame: frame)
-    device = amv2.device
-    around = _any([item.masks[asset_frame] for item in objects])
-    given: str | Gaussians = asset
-    if tilt is not None:
-        given = load_ply(asset).to(device)
-        camera, overlap = match_camera(given, alone[asset_frame], around, fov)
-        given, camera = straighten(given, camera, tilt)
-    animation = amv2.animate(crops, given, asset_frame)
+    animation = amv2.animate(crops, asset, asset_frame)
     assert isinstance(animation, GaussiansAnimation)
 
-    # Its frame ``asset_frame`` is the asset, as given.
+    device = amv2.device
+    around = _any([item.masks[asset_frame] for item in objects])
     posed = animation.frames[asset_frame].to(device)
-    if tilt is None:
-        camera, overlap = match_camera(posed, alone[asset_frame], around, fov)
+    camera, overlap = match_camera(posed, alone[asset_frame], around, fov)
     _check("the main asset", overlap, asset_frame)
     cameras = Cameras.still(camera, len(frames))
     if motion is not None:
         cameras = moving(motion, camera, asset_frame, posed, masks[asset_frame])
         _undo(animation, cameras.as_if_still(asset_frame))
+    if tilt is not None:
+        (
+            animation.frames,
+            animation.node_positions,
+            animation.node_rotations,
+            cameras,
+        ) = set_level(
+            animation.frames,
+            animation.node_positions,
+            animation.node_rotations,
+            cameras,
+            asset_frame,
+            tilt,
+            body,
+        )
     arms: list[Arm] = []
     if body is not None:
         animation.frames, animation.node_positions, animation.node_rotations, arms = (
@@ -267,7 +276,7 @@ def animate_scene(
                 gaussians, placed.matrix, pictures, cameras, animation.frames, hidden
             )
         )
-        if tracks[-1].up[1] < 1:
+        if tilt is None and tracks[-1].up[1] < 1:
             found = tilt_of(cameras[asset_frame], tracks[-1].up)
             logger.info(
                 f"{item.name}: its bounces tell that the camera looks {found:.0f} degrees "

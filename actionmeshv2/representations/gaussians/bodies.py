@@ -35,6 +35,7 @@ from actionmeshv2.representations.gaussians.hands import (
     Tips,
     wrist,
 )
+from actionmeshv2.representations.gaussians.matching import Camera
 from scipy import sparse
 from scipy.ndimage import median_filter
 from scipy.sparse.csgraph import connected_components
@@ -566,6 +567,13 @@ def _without_clothes(
         part = part[near].mean(axis=1)
     arms[some] *= np.clip((part - 0.25) / 0.5, 0, 1)
     return arms
+
+
+def seen_by(body: BodyMotion, camera: Camera, t: int) -> np.ndarray:
+    """(V, 3) the skin at a frame, in front of the camera of the scene there."""
+    one = replace(body, vertices=body.vertices[[t]], focals=body.focals[[t]])
+    skin = _in_scene(one, Cameras.still(camera, 1))[0]
+    return skin @ camera.viewmat[:3, :3].T + camera.viewmat[:3, 3]
 
 
 def _in_scene(body: BodyMotion, cameras: Cameras) -> np.ndarray:
