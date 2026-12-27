@@ -23,6 +23,7 @@ logger = logging.getLogger("actionmeshv2")
 FEWEST = 3  # points of the skin of a bone, under which it is left out
 FINGERS = 4  # at least, that leave from the same bone: a hand
 SAMPLES = 2500  # points on the skin of a hand
+SKINNED = 3000  # of those that tell when it touches another one
 WRIST = 0.07  # length of the forearm that takes the turn of the wrist, in meters too
 MOST = 4000  # points of the asset around a hand
 STEPS = 30  # to lay a hand on another
@@ -212,17 +213,9 @@ def _fit(
     rest: np.ndarray, faces: np.ndarray, hand: Hand, solid: np.ndarray, unit: float
 ) -> _Fit | None:
     """Lay a hand of the body on the points of the asset, from several places."""
+    points, weights, _ = _all_over(rest, faces, hand, SAMPLES)
     whole = hand.weights.sum(axis=1)
-    # Points all over it, as the vertices may be far apart.
-    corners = faces[whole[faces].min(axis=1) > 0.5]
-    a, b, c = (rest[corners[:, i]] for i in range(3))
-    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1)
     rng = np.random.default_rng(0)
-    chosen = corners[rng.choice(len(corners), SAMPLES, p=areas / areas.sum())]
-    parts = rng.dirichlet(np.ones(3), SAMPLES)
-    points = np.einsum("nc,nci->ni", parts, rest[chosen])
-    weights = np.einsum("nc,ncb->nb", parts, hand.weights[chosen])
-    weights /= weights.sum(axis=1, keepdims=True)
 
     others = cKDTree(rest[whole <= 0.5]).query(solid)[0]
 
@@ -377,6 +370,9 @@ class Fingers:
             forearm, a few centimeters from the wrist.
         bones: For each finger, for each of its bones from the palm on, (N,) booleans:
             which are on it, and (3,) where it turns, in the frame of the asset.
+        skin, out, tied: (M, 3), (M, 3) and (M, B) points all over the skin of the hand, the
+            way out of it there, and how much they go with the palm, then with the bones of
+            each finger, all in the frame of the asset.
     """
 
     rest: np.ndarray
@@ -384,16 +380,23 @@ class Fingers:
     wrist: np.ndarray
     whole: np.ndarray
     bones: list[list[tuple[np.ndarray, np.ndarray]]]
+    skin: np.ndarray
+    out: np.ndarray
+    tied: np.ndarray
 
 
 def find_fingers(
-    hands: list[Hand], skin: np.ndarray, nearest: np.ndarray, rest: np.ndarray
+    hands: list[Hand],
+    skin: np.ndarray,
+    faces: np.ndarray,
+    nearest: np.ndarray,
+    rest: np.ndarray,
 ) -> Fingers | None:
     """The fingers of the arm of an asset, from the skin next to its points.
 
     Args:
         hands: Those of the body.
-        skin: (V, 3) that of the body in the frame of the asset, hands laid on it.
+        skin, faces: (V, 3) and (F, 3) the body in the frame of the asset, hands laid on it.
         nearest: (N,) the point of the skin next to each point.
         rest: (N, 3) the points.
     """
@@ -407,8 +410,55 @@ def find_fingers(
         unit = np.ptp(skin[:, 1]) / 1.7
         whole = 1 - np.linalg.norm(rest - joints[0], axis=1) / (WRIST * unit)
         whole = np.where(labels >= 0, 1, whole.clip(0, 1))
-        return Fingers(rest, labels == 0, joints[0], whole, bones)
+        points, weights, out = _all_over(skin, faces, hand, SKINNED)
+        order = [0, *(k for finger in hand.fingers for k in finger)]
+        return Fingers(
+            rest, labels == 0, joints[0], whole, bones, points, out, weights[:, order]
+        )
     return None
+
+
+def skin_of(points: np.ndarray, fingers: Fingers) -> tuple[np.ndarray, np.ndarray]:
+    """(M, 3) and (M, 3) the skin of a hand and the way out of it, from the (N, 3) points of
+    the arm in a frame, which may be of another size."""
+    a, b = fingers.rest[fingers.palm], points[fingers.palm]
+    size = np.sqrt(b.var(axis=0).sum() / a.var(axis=0).sum())
+    places, ways = np.zeros((2, *fingers.skin.shape))
+    column = 0
+    for finger in [[(fingers.palm, None)], *fingers.bones]:
+        own = fingers.palm
+        for found, _ in finger:
+            # A bone without points goes as the one before.
+            own = found if found.sum() >= FEWEST else own
+            turn, _ = _carried(points, fingers, own)
+            share = fingers.tied[:, column, None]
+            away = fingers.skin - fingers.rest[own].mean(axis=0)
+            places += share * (size * away @ turn.T + points[own].mean(axis=0))
+            ways += share * (fingers.out @ turn.T)
+            column += 1
+    return places, ways / np.linalg.norm(ways, axis=1, keepdims=True)
+
+
+def _all_over(
+    rest: np.ndarray, faces: np.ndarray, hand: Hand, count: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Points all over the skin of a hand, as the vertices may be far apart: (N, 3) where,
+    (N, B) how much each goes with its bones, and (N, 3) the way out."""
+    whole = hand.weights.sum(axis=1)
+    corners = faces[whole[faces].min(axis=1) > 0.5]
+    a, b, c = (rest[corners[:, i]] for i in range(3))
+    ways = np.cross(b - a, c - a)
+    areas = np.linalg.norm(ways, axis=1)
+    rng = np.random.default_rng(0)
+    chosen = rng.choice(len(corners), count, p=areas / areas.sum())
+    parts = rng.dirichlet(np.ones(3), count)
+    points = np.einsum("nc,nci->ni", parts, rest[corners[chosen]])
+    weights = np.einsum("nc,ncb->nb", parts, hand.weights[corners[chosen]])
+    weights /= weights.sum(axis=1, keepdims=True)
+    # Triangles may be all turned inside out.
+    a, b, c = (rest[faces[:, i]] - rest.mean(axis=0) for i in range(3))
+    sign = np.sign((a * np.cross(b, c)).sum())
+    return points, weights, sign * ways[chosen] / areas[chosen, None]
 
 
 @dataclass

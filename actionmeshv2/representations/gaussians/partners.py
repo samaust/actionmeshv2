@@ -20,12 +20,15 @@ import numpy as np
 import torch
 from actionmeshv2.representations.gaussians.bodies import (
     _fades,
+    _reached,
     _swung,
     Arm,
     BodyMotion,
 )
 from actionmeshv2.representations.gaussians.cameras import Cameras
+from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
+from actionmeshv2.representations.gaussians.hands import skin_of, wrist
 from scipy.ndimage import (
     distance_transform_edt,
     gaussian_filter1d,
@@ -33,6 +36,7 @@ from scipy.ndimage import (
 )
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
+from scipy.spatial.transform import Rotation
 
 logger: logging.Logger = logging.getLogger("actionmeshv2")
 
@@ -63,6 +67,8 @@ ON, STICKS, LONG = 0.1, 0.02, 8
 HANDFUL, SOME = 500, 20_000
 ROUNDS = 5  # of looks at the hands, to place someone
 SHORTEST = 3  # frames of a contact, less is a hand that passes
+AWAY = 5  # frames before and after a contact where hands must not go through each other
+BY = 0.25  # meters around a hand where the rest of someone may cover it
 HOLE = 3  # frames that a contact may be lost for
 
 
@@ -207,8 +213,17 @@ def join_hands(
     people = [first, second]
     contacts = []
     moves = [np.full((len(p.arms), count, 3), np.nan) for p in people]
+    spins = [np.zeros((len(p.arms), count, 3)) for p in people]
+    clasped = []
     for a, b, run, shifts in _contacts(first, second, height):
         contacts.append(Contact((a, b), (int(run[0]), int(run[-1]))))
+        if first.arms[a].fingers is not None and second.arms[b].fingers is not None:
+            for k, (arm, frames, move, spin) in enumerate(
+                _clasped(people, (a, b), run, shifts, height)
+            ):
+                moves[k][arm, frames], spins[k][arm, frames] = move, spin
+            clasped.append(((a, b), frames))
+            continue
         for t, value in zip(run, median_filter(shifts, 5, mode="nearest"), strict=True):
             hand, other = _hand(first, a, t), _hand(second, b, t)
             away = value * _ray(first.cameras, other.mean(axis=0), t)
@@ -217,7 +232,9 @@ def join_hands(
     joined = [np.isfinite(move[:, :, 0]) for move in moves]
     told = []
     for k in range(2):
-        people[k] = _with_hands(people[k], moves[k], told)
+        people[k] = _with_hands(people[k], moves[k], told, spins=spins[k])
+    for arms, frames in clasped:
+        _pressed(people, arms, frames, height / 1.7)
 
     # The other hands may lie on the body, which does not move for them.
     for k in range(2):
@@ -245,11 +262,100 @@ def join_hands(
     return people[0].frames, people[1].frames, contacts
 
 
+def _clasped(
+    people: list[Person],
+    arms: tuple[int, int],
+    run: np.ndarray,
+    shifts: np.ndarray,
+    height: float,
+) -> list[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
+    """For each of two hands that touch over a run of frames: the arm, the frames where it
+    moves, a bit more than these, and (K, 3) the moves of its wrist and its spins there.
+    """
+    count, unit = len(people[0].frames), height / 1.7
+    frames = np.arange(max(run[0] - AWAY, 0), min(run[-1] + AWAY + 1, count))
+    hands = [
+        _in_motion(person, arm, frames, unit)
+        for person, arm in zip(people, arms, strict=True)
+    ]
+    cameras = people[0].cameras
+    moves, turns = lay_on(
+        hands,
+        replace(cameras, viewmats=cameras.viewmats[frames]),
+        np.isin(frames, np.arange(run[0], run[-1] + 1)).astype(float),
+        np.interp(frames, run, median_filter(shifts, 5, mode="nearest")),
+        unit,
+    )
+    limbs = [person.arms[arm] for person, arm in zip(people, arms, strict=True)]
+    for n, t in enumerate(frames):
+        for k, (person, limb) in enumerate(zip(people, limbs, strict=True)):
+            now = _points(person.frames[t])[limb.index]
+            away = wrist(now, limb.fingers) - hands[k].middles[n]
+            turned = Rotation.from_rotvec(turns[k, n]).apply(away)
+            moves[k, n] += turned - away
+        # Where an arm is too short, that of the other person does the rest.
+        for k in (0, 1, 0):
+            now = _points(people[k].frames[t])[limbs[k].index]
+            short = moves[k, n] - _reached(now, limbs[k], moves[k, n])
+            moves[k, n] -= short
+            moves[1 - k, n] -= short
+    return [(arm, frames, moves[k], turns[k]) for k, arm in enumerate(arms)]
+
+
+def _pressed(
+    people: list[Person], arms: tuple[int, int], frames: np.ndarray, unit: float
+) -> None:
+    """Press in the skin of two hands where one is still in the other."""
+    limbs = [person.arms[arm] for person, arm in zip(people, arms, strict=True)]
+    owns = [limb.index[limb.fingers.whole > 0.5] for limb in limbs]
+    for t in frames:
+        points = [_points(person.frames[t]) for person in people]
+        skins = [
+            skin_of(x[limb.index], limb.fingers)
+            for x, limb in zip(points, limbs, strict=True)
+        ]
+        found = press(
+            [x[own] for x, own in zip(points, owns, strict=True)], skins, unit
+        )
+        for person, own, places in zip(people, owns, found, strict=True):
+            frame = person.frames[t]
+            positions = frame.positions.clone()
+            index = torch.from_numpy(own).to(positions.device)
+            positions[index] = torch.from_numpy(places).to(positions)
+            person.frames[t] = replace(frame, positions=positions)
+
+
+def _in_motion(person: Person, arm: int, frames: np.ndarray, unit: float) -> HandMotion:
+    """A hand at some frames, and what is around it of the same person."""
+    limb = person.arms[arm]
+    assert limb.fingers is not None
+    whole = np.zeros(len(person.frames[0].positions))
+    whole[limb.index] = limb.fingers.whole
+    solid = _solid_ones(person.frames[0])
+    cuff = _some(np.flatnonzero(solid & (whole > 0) & (whole < 1)), HANDFUL)
+    others = solid & (whole <= 0)
+    skins, cuffs, rests = [], [], []
+    for t in frames:
+        points = _points(person.frames[t])
+        skins.append(skin_of(points[limb.index], limb.fingers))
+        cuffs.append(points[cuff])
+        away = np.linalg.norm(points - skins[-1][0].mean(axis=0), axis=1)
+        rests.append(points[_some(np.flatnonzero(others & (away < BY * unit)), SOME)])
+    return HandMotion(
+        np.array([x[0] for x in skins]),
+        np.array([x[1] for x in skins]),
+        np.array(cuffs),
+        rests,
+        [person.masks[t] for t in frames],
+    )
+
+
 def _with_hands(
     person: Person,
     moves: np.ndarray,
     told: list[float],
     kept: np.ndarray | None = None,
+    spins: np.ndarray | None = None,
 ) -> Person:
     """Someone whose hands moved, slowly before and after.
 
@@ -257,6 +363,7 @@ def _with_hands(
         moves: (A, T, 3) that of each hand, not a number where it does not have to.
         told: The lengths of these moves are added to it.
         kept: (A, T) booleans, where a hand has to stay.
+        spins: (A, T, 3) how each hand turns about the wrist, there.
     """
     frames = list(person.frames)
     for k, arm in enumerate(person.arms):
@@ -268,8 +375,12 @@ def _with_hands(
         total = (parts[..., None] * values).sum(axis=0)
         if kept is not None:
             total[kept[k]] = 0
+        turns = np.zeros_like(total)
+        if spins is not None:
+            values = np.stack([spins[k, known[x]] for x in (before, after)])
+            turns = (parts[..., None] * values).sum(axis=0)
         for t in np.flatnonzero(total.any(axis=1)):
-            frames[t] = _swung(frames[t], _points(frames[t]), arm, total[t])
+            frames[t] = _swung(frames[t], _points(frames[t]), arm, total[t], turns[t])
         told += list(np.linalg.norm(total[known], axis=1))
     return replace(person, frames=frames)
 
@@ -616,6 +727,16 @@ def _with_a_hand(person: Person) -> list[int]:
 
 def _points(frame: Gaussians) -> np.ndarray:
     return frame.positions.double().cpu().numpy()
+
+
+def _some(index: np.ndarray, count: int) -> np.ndarray:
+    """About as many of them as told, at most."""
+    return index[:: max(1, len(index) // count)]
+
+
+def _solid_ones(frame: Gaussians) -> np.ndarray:
+    """(N,) booleans: the Gaussians that show."""
+    return (frame.opacities > SOLID).cpu().numpy()
 
 
 def _solid(frame: Gaussians) -> np.ndarray:

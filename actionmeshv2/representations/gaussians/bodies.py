@@ -239,7 +239,7 @@ def _arms(
         hand[limb] = away[limb] > HAND * away[limb].max()
         nearest = ties.near[:, 0]
         index = np.flatnonzero(inside[nearest] & (ties.arms > 0))
-        fingers = find_fingers(hands, skin, nearest[index], centers[index])
+        fingers = find_fingers(hands, skin, body.faces, nearest[index], centers[index])
         out.append(Arm(index, ties.arms[index], hand[nearest[index]], fingers))
     return out
 
@@ -375,8 +375,39 @@ def _fades(count: int, known: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nd
     return before, after, parts
 
 
+def _stretched(
+    now: np.ndarray, arm: Arm, move: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """The shoulder and the hand of an arm, how to turn it and how much longer to make it,
+    for the hand to move, or almost.
+
+    Args:
+        now: (N, 3) the Gaussians of the arm.
+        move: (3,) that of the hand.
+    """
+    root = now[(arm.share > 0.3) & (arm.share < 0.9)]
+    shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
+    if arm.fingers is None:
+        hand = now[arm.hand].mean(axis=0)
+    else:
+        hand = wrist(now, arm.fingers)
+    turn = _towards(hand - shoulder, hand + move - shoulder)
+    longer = np.linalg.norm(hand + move - shoulder) / np.linalg.norm(hand - shoulder)
+    return shoulder, hand, turn, float(np.clip(longer, 1 / LONGER, LONGER))
+
+
+def _reached(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
+    """(3,) how far a hand really goes, see ``_stretched``."""
+    shoulder, hand, turn, longer = _stretched(now, arm, move)
+    return shoulder + longer * turn @ (hand - shoulder) - hand
+
+
 def _swung(
-    frame: Gaussians, points: np.ndarray, arm: Arm, move: np.ndarray
+    frame: Gaussians,
+    points: np.ndarray,
+    arm: Arm,
+    move: np.ndarray,
+    spin: np.ndarray | None = None,
 ) -> Gaussians:
     """A frame with an arm turned about the shoulder, and made a bit longer or shorter, to
     move its hand.
@@ -384,28 +415,25 @@ def _swung(
     Args:
         points: (N, 3) the Gaussians of the frame, those of the arm where it starts from.
         move: (3,) that of the hand.
+        spin: (3,) rotation vector of the hand about the wrist, if its fingers are known.
     """
     now = points[arm.index]
-    root = now[(arm.share > 0.3) & (arm.share < 0.9)]
-    shoulder = root.mean(axis=0) if len(root) else now.mean(axis=0)
-    if arm.fingers is None:
-        hand = now[arm.hand].mean(axis=0)
-    else:
-        hand = wrist(now, arm.fingers)
-    goal = hand + move
-    turn = _towards(hand - shoulder, goal - shoulder)
-    longer = np.linalg.norm(goal - shoulder) / np.linalg.norm(hand - shoulder)
-    longer = np.clip(longer, 1 / LONGER, LONGER)
+    shoulder, hand, turn, longer = _stretched(now, arm, move)
     goals = shoulder + longer * (now - shoulder) @ turn.T
     loose = arm.share
     if arm.fingers is not None:
-        # The picture shows well how the hand is turned: it stays so.
+        # The picture shows well how the hand is turned: it stays so, but for the spin.
         whole = arm.fingers.whole
-        away = shoulder + longer * turn @ (hand - shoulder) - hand
-        goals += whole[:, None] * (now + away - goals)
+        there = shoulder + longer * turn @ (hand - shoulder)
+        own = now - hand
+        if spin is not None:
+            own = own @ Rotation.from_rotvec(spin).as_matrix().T
+        goals += whole[:, None] * (own + there - goals)
         loose = arm.share * (1 - whole)
     goals = now + arm.share[:, None] * (goals - now)
     turns = loose[:, None] * Rotation.from_matrix(turn).as_rotvec()
+    if arm.fingers is not None and spin is not None:
+        turns += (arm.share * arm.fingers.whole)[:, None] * spin
     turns = Rotation.from_rotvec(turns).as_matrix()
     return _placed_at(frame, torch.from_numpy(arm.index), goals, turns)
 
