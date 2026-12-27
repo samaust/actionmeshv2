@@ -83,7 +83,8 @@ def _parser() -> argparse.ArgumentParser:
         type=float,
         help="Degrees the camera looks above the horizon in --asset_frame (below: "
         "negative), e.g. from GeoCalib: a splat made from a picture taken from below "
-        "leans, this makes it upright (experimental; default: as the splat tells)",
+        "leans, this makes it upright. Only for a character that stands straight "
+        "(experimental; default: as the splat tells)",
     )
     video.add_argument(
         "--body",

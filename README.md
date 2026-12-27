@@ -149,8 +149,9 @@ orientation, place and size.
   point of the splat slides along its line of sight until the character is upright for the true camera,
   before ActionMeshV2 moves it: the picture stays the same, the feet stay in place, the head gets farther
   and larger. [GeoCalib](https://github.com/cvg/GeoCalib) tells the angle from a picture; if a ball
-  bounces, a first run without the option tells it in its log. It is for a character that stands, and
-  nothing changes under 3 degrees.
+  bounces, a first run without the option tells it in its log. Only for a character that stands straight:
+  one that leans is made upright too, which is wrong (see the real dribble below). Nothing changes under 3
+  degrees.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
 - **`--camera FOLDER`**, if the camera moves: the results of [ViPE](https://github.com/nv-tlabs/vipe)
@@ -295,10 +296,20 @@ This clip is filmed from below: the ground slopes by 16 degrees in the scene. An
 ball was 10% too small on average, 18% at most, so too far away, and the hands had to follow it. The other
 side of it: seen from the side on a level ground, the player leans forward by as much.
 
-`--camera_tilt` is for this. It has not been run on this clip with ActionMeshV2 yet, only tried on the
-saved motion of the run: the bounces give 12.3 degrees above the horizon, GeoCalib 12.4; once each frame
-is corrected by it, the level ground fits, 1 degree from GeoCalib, the ball keeps its size within 4%, and
-the bounces are at the same frames.
+`--camera_tilt 12` goes too far on this clip. Run with and without it on the same inputs, against the body
+that SAM 3D Body sees (its depth from the knees to the head, in centimeters for a person of 1.7 m):
+
+| | Without | `--camera_tilt 12` |
+|---|---|---|
+| Off the body of SAM 3D Body | 7 cm | 19 cm |
+| Head farther than the feet by (that body: 4%) | 2% | 14% |
+| Slope of the ground in the scene | 17 degrees | 5 degrees |
+| Outline of the player | 90% of overlap | 90% |
+
+The player is not upright: he bends forward over the ball. Made upright, he leans back, and his head is too
+large. Tried on the saved motion, 4 of the 16 degrees are an error of the splat (2 cm off this body), the
+other 12 are a turn of the whole scene. The body of SAM 3D Body is an estimate too, but it is the only one of
+the three whose weight is over the middle of its feet.
 
 Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
 and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. The hands of the
