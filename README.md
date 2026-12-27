@@ -143,6 +143,14 @@ orientation, place and size.
   in the scene: an asset stands upright, even if its picture is taken from below. The bounces and the size
   of the ball tell by how much (`ground_normal` in `scene.json`). Other
   bounces (on a wall, a table) are not looked for.
+- **`--camera_tilt DEGREES`** (experimental): how much the camera looks above the horizon in
+  `--asset_frame` (below: negative). A splat made from a picture taken from below looks right from a camera
+  that is too high, so on a level ground the character leans towards the camera. With this option, each
+  point of the splat slides along its line of sight until the character is upright for the true camera,
+  before ActionMeshV2 moves it: the picture stays the same, the feet stay in place, the head gets farther
+  and larger. [GeoCalib](https://github.com/cvg/GeoCalib) tells the angle from a picture; if a ball
+  bounces, a first run without the option tells it in its log. It is for a character that stands, and
+  nothing changes under 3 degrees.
 - **`--fov`** is the angle that the video spans horizontally. It cannot be told well from the
   video; an error of 10 degrees changes little around the character, more far from it.
 - **`--camera FOLDER`**, if the camera moves: the results of [ViPE](https://github.com/nv-tlabs/vipe)
@@ -252,6 +260,19 @@ this table are from the colors of the ball, and in one of the 8 flights the spin
 its lines instead, as now, tried on the tracking alone (with the true camera and motion), they are 2 / 1
 degrees off, but for the last frame, just caught, which is 160 degrees off.
 
+Filmed from 12 degrees below by a still camera, with a splat whose own camera is 17 degrees too high (a
+stand-in for one made from the picture; the motion is the true one, seen through the same error,
+`--no_follow`, and the spin is not measured):
+
+| | Ball: held / free | Player | Ground |
+|---|---|---|---|
+| Without `--camera_tilt` | 32 / 30 cm | 26 cm | slopes by 18 degrees |
+| `--camera_tilt 12` | 2 / 2 cm | 1.5 cm | level |
+
+If the splat has errors of shape of its own, of some centimeters, they stay: with 5 poses and views, the
+shape is 5 to 9 cm off before and 2 to 4 cm after. An angle 3 degrees too small makes the character 8%
+shorter, one 3 degrees too large 14% taller.
+
 On a real dribble ([a stock clip](https://www.pexels.com/video/5586698/), not included: the first 96
 frames, 720 x 1280, camera on the move, 1 frame out of 4.4 missing), with ActionMeshV2, ViPE,
 SAM 3D Body for `--body`, and masks from SAM 2, on an A40. No 3D truth is known, so against the video itself:
@@ -273,6 +294,11 @@ This clip is filmed from below: the ground slopes by 16 degrees in the scene. An
 [GeoCalib](https://github.com/cvg/GeoCalib), finds 18 from the pictures alone. With a level ground the
 ball was 10% too small on average, 18% at most, so too far away, and the hands had to follow it. The other
 side of it: seen from the side on a level ground, the player leans forward by as much.
+
+`--camera_tilt` is for this. It has not been run on this clip with ActionMeshV2 yet, only tried on the
+saved motion of the run: the bounces give 12.3 degrees above the horizon, GeoCalib 12.4; once each frame
+is corrected by it, the level ground fits, 1 degree from GeoCalib, the ball keeps its size within 4%, and
+the bounces are at the same frames.
 
 Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
 and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. The hands of the

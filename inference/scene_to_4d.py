@@ -79,6 +79,13 @@ def _parser() -> argparse.ArgumentParser:
         "moves (default: it does not)",
     )
     video.add_argument(
+        "--camera_tilt",
+        type=float,
+        help="Degrees the camera looks above the horizon in --asset_frame (below: "
+        "negative), e.g. from GeoCalib: a splat made from a picture taken from below "
+        "leans, this makes it upright (experimental; default: as the splat tells)",
+    )
+    video.add_argument(
         "--body",
         help="NPZ file of a model of the human body for the same video, for the arms of a "
         "person that an object hides, and their fingers (see README)",
@@ -212,6 +219,7 @@ def main() -> None:
         not args.no_follow,
         motion,
         body,
+        args.camera_tilt,
     )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")
