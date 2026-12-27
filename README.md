@@ -145,8 +145,8 @@ orientation, place and size.
   bounces (on a wall, a table) are not looked for.
 - **`--camera_tilt DEGREES`** (experimental): how much the camera looks above the horizon in
   `--asset_frame` (below: negative). A splat made from a picture taken from below looks right from a camera
-  that is too high, so the ground slopes in its frame. With this option, the scene is turned after
-  ActionMeshV2 moved the splat: +Y is up, and the ground level. With `--body` too, the character is first
+  that is too high, so the ground slopes in its frame. With this option, the scene is turned once the
+  motion is known: +Y is up, and the ground level. With `--body` too, the character is first
   straightened as far as its depths, from the feet to the head, are not those of the body: each point
   slides along its line of sight, so the picture stays the same. Without it, a splat that is wrong in depth
   stays so, and leans in the level scene. [GeoCalib](https://github.com/cvg/GeoCalib) tells the angle from a
@@ -269,7 +269,7 @@ stand-in for one made from the picture; the motion is the true one, seen through
 |---|---|---|---|
 | Without `--camera_tilt` | 32 / 30 cm | 26 cm | slopes by 18 degrees |
 | `--camera_tilt 12` | 32 / 30 cm | 26 cm | level |
-| `--camera_tilt 12 --body` | 2 / 2 cm | 1.5 cm | slopes by 2 degrees |
+| `--camera_tilt 12 --body` | 3 / 4 cm | 2 cm | slopes by 2.5 degrees |
 
 There the whole gap is an error of the splat, and the body is the true one. In 5 mixes, where the
 character really leans by -6 to 16 degrees and the splat is wrong by 0 to 20, he is 0 to 2.4 cm from the
@@ -298,14 +298,21 @@ This clip is filmed from below: the ground slopes by 16 degrees in the scene. An
 ball was 10% too small on average, 18% at most, so too far away, and the hands had to follow it. The other
 side of it: seen from the side on a level ground, the player leans forward by as much.
 
-`--camera_tilt 12 --body` is for this. It has not been run on this clip with ActionMeshV2 yet, only tried
-on the saved motion of a run without it. SAM 3D Body tells that 3 of the 16 degrees are an error of the
-splat (2 to 6 at each frame), and 13 a turn of the scene: the player does bend forward over the ball. From
-his knees to his head, he is then 2 cm from this body in depth, 7 cm before (for a person of 1.7 m). The
-level ground fits, 0.2 degrees from GeoCalib, the ball keeps its size within 3%, and the bounces are at the
-same frames. To straighten him by all of the 16 degrees was tried with ActionMeshV2, and is wrong: he leans
-back, 19 cm from this body, his head too large, and the ground still slopes by 5 degrees. SAM 3D Body is an
-estimate too, but its body is balanced on its feet, which the two others are not.
+`--camera_tilt 12 --body` is for this. On the same inputs, against the body that SAM 3D Body sees (its
+depth from the knees to the head, in centimeters for a person of 1.7 m):
+
+| | Without | `--camera_tilt 12 --body` |
+|---|---|---|
+| Off the body of SAM 3D Body | 7 cm | 2 cm |
+| Slope of the ground in the scene | 17 degrees | 0 |
+| Outline of the player | 90% of overlap | 90% |
+
+3.5 of the 16 degrees are an error of the splat (1.5 to 6 at each frame), the rest is a turn of the scene:
+the player does bend forward over the ball. To straighten him by all of them was tried, and is wrong: he
+leans back, 19 cm from this body, his head too large, and the ground still slopes by 5 degrees. The motion
+has to be corrected with the video first, which sets some of the depths right: measured before, he is
+straightened by 7 degrees, and 5 cm off. In some frames the feet, which turn with the scene, point down.
+SAM 3D Body is an estimate too, but its body is balanced on its feet.
 
 Without `--body`, the hands were on the inner side of the ball, towards the player, instead of behind it
 and around its outer side, as ActionMeshV2 does not see the forearm that the ball hides. The hands of the
