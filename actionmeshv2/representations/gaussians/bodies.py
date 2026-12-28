@@ -32,6 +32,7 @@ from actionmeshv2.representations.gaussians.hands import (
     GAP,
     Hand,
     lay_hands,
+    steady_hands,
     Tips,
     wrist,
 )
@@ -158,6 +159,9 @@ def follow_arms(
     hands: list[Hand] = []
     if body.bones is not None and body.parents is not None:
         hands = find_hands(body.bones, body.parents, body.arms, links)
+        skin, wrong = steady_hands(skin, hands, asset_frame)
+        if wrong:
+            logger.info(f"Hands of the body turned away and back: {wrong} left out")
         skin = lay_hands(skin, body.faces, hands, solid, asset_frame)
     turns = _turns(skin, asset_frame, links)
 

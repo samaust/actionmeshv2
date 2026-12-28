@@ -22,6 +22,7 @@ logger = logging.getLogger("actionmeshv2")
 
 FEWEST = 3  # points of the skin of a bone, under which it is left out
 FINGERS = 4  # at least, that leave from the same bone: a hand
+JOLT, SPEED = 35.0, 8.0  # degrees that a hand may turn at once, and more in each frame
 SAMPLES = 2500  # points on the skin of a hand
 SKINNED = 3000  # of those that tell when it touches another one
 WRIST = 0.07  # length of the forearm that takes the turn of the wrist, in meters too
@@ -107,6 +108,52 @@ def find_hands(
         smooth = links @ ones / np.asarray(links.sum(axis=1))
         out.append(Hand(np.array(labels), np.array(hung), (ones + smooth) / 2))
     return out
+
+
+def steady_hands(
+    skin: np.ndarray, hands: list[Hand], asset_frame: int
+) -> tuple[np.ndarray, int]:
+    """(T, V, 3) the skin of a body, and how many hands were wrong in it: a model that sees
+    one picture at a time may take a hand for the other side of it, or for that of someone
+    else. A hand that turns away and back faster than hands do goes as in the frames
+    around."""
+    out, count = skin.copy(), 0
+    times = np.arange(len(skin))
+    for hand in hands:
+        turns = np.stack([_turn(skin[asset_frame], x, hand, 0) for x in skin])
+        cosines = (np.einsum("aij,bij->ab", turns, turns) - 1) / 2
+        apart = np.degrees(np.arccos(cosines.clip(-1, 1)))
+        # The longest way through the frames without such a jump, by that of the asset.
+        fine = apart <= JOLT + SPEED * np.abs(times[:, None] - times)
+        good = [asset_frame]
+        for way in (1, -1):
+            frames = times[asset_frame::way]
+            lengths, before = {asset_frame: 0}, {}
+            for t in frames[1:]:
+                known = [u for u in lengths if fine[u, t]]
+                if known:
+                    before[t] = max(known, key=lambda u: (lengths[u], -abs(t - u)))
+                    lengths[t] = lengths[before[t]] + 1
+            t = max(lengths, key=lambda u: lengths[u])
+            while t != asset_frame:
+                good.append(t)
+                t = before[t]
+        good = np.sort(good)
+        whole = hand.weights.sum(axis=1)
+        own = whole > 0
+        wrists = np.stack([_joints(x, hand)[0] for x in skin])
+        for t in np.setdiff1d(times, good):
+            k = np.searchsorted(good, t)
+            a, b = good[max(k - 1, 0)], good[min(k, len(good) - 1)]
+            part = (t - a) / (b - a) if b > a else 0.0
+            turn = turns[b] @ turns[a].T
+            some = Rotation.from_rotvec(part * Rotation.from_matrix(turn).as_rotvec())
+            goal = (1 - part) * (skin[a, own] - wrists[a])
+            goal += part * (skin[b, own] - wrists[b]) @ turn
+            goal = some.apply(goal) + wrists[t]
+            out[t, own] += whole[own, None] * (goal - skin[t, own])
+            count += 1
+    return out, count
 
 
 def lay_hands(
