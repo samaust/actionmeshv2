@@ -77,6 +77,7 @@ def lay_on(
     touch: np.ndarray,
     starts: np.ndarray,
     unit: float,
+    solid: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Lay two hands on each other: (2, T, 3) how each moves, at the middle of its skin, and
     (2, T, 3) the rotation vectors of its turn about it.
@@ -86,8 +87,9 @@ def lay_on(
         touch: (T,) from 0 to 1, how much they have to touch.
         starts: (T,) how far to move the second hand along the view for it to touch.
         unit: A meter, for a person of 1.7 m.
+        solid: Whether they must not be in each other: one that is not drawn may.
     """
-    fit = _Fit(hands, cameras, touch, unit)
+    fit = _Fit(hands, cameras, touch, unit, solid)
     # Across the view, which does not depend on the other hand, then along it.
     now = fit.outlines()
     split = now.reshape(-1, 2, 2, 3).transpose(2, 1, 0, 3)
@@ -139,7 +141,9 @@ class _Fit:
         cameras: Cameras,
         touch: np.ndarray,
         unit: float,
+        solid: bool = True,
     ):
+        self.solid = solid
         self.hands, self.cameras, self.touch, self.unit = hands, cameras, touch, unit
         rays = (hands[0].middles + hands[1].middles) / 2 - cameras.eyes
         self.far = np.linalg.norm(rays, axis=1)
@@ -278,7 +282,7 @@ class _Fit:
     ) -> np.ndarray:
         """The step at each frame, from what ``_along`` tells of all."""
         touch = self.touch[:, None]
-        costs = INSIDE * parts[:, 0]
+        costs = INSIDE * self.solid * parts[:, 0]
         costs -= LAID * touch * np.sqrt((parts[:, 1] / ENOUGH).clip(0, 1))
         costs += FRONT * touch * parts[:, 2]
         costs += RATHER * ((steps - starts[:, None]) / (ALONG * self.unit)) ** 2

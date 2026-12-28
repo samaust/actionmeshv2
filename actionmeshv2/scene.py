@@ -428,9 +428,11 @@ def _together(
 
     for k, person in enumerate(people):
         _carry(animations[k], without_drift(now(k)), person.asset_frame)
-    first, second = people
-    if not touch:
+    if touch:
+        people = [now(k).with_all_hands() for k in range(2)]
+    else:
         people = [replace(person, arms=[]) for person in people]
+    first, second = people
     _carry(animations[1], place_partner(now(0), now(1)), second.asset_frame)
     if not touch:
         return []

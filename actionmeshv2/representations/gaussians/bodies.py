@@ -219,6 +219,14 @@ def follow_arms(
     )
 
 
+def limbs_of(body: BodyMotion, links: sparse.csr_matrix) -> list[np.ndarray]:
+    """The points of the skin of each arm."""
+    limbs = np.flatnonzero(body.arms > 0.5)
+    count, parts = connected_components(links[limbs][:, limbs], directed=False)
+    found = [limbs[parts == k] for k in range(count)]
+    return [limb for limb in found if len(limb) >= 0.1 * len(limbs)]
+
+
 def _arms(
     skin: np.ndarray,
     body: BodyMotion,
@@ -228,13 +236,8 @@ def _arms(
     centers: np.ndarray,
 ) -> list[Arm]:
     """The Gaussians of each arm, from the skin that they are tied to."""
-    limbs = np.flatnonzero(body.arms > 0.5)
-    count, parts = connected_components(links[limbs][:, limbs], directed=False)
     out = []
-    for k in range(count):
-        limb = limbs[parts == k]
-        if len(limb) < 0.1 * len(limbs):
-            continue
+    for limb in limbs_of(body, links):
         # From where it leaves the trunk to the end of the fingers.
         top = skin[limb[body.arms[limb] < 0.9]].mean(axis=0)
         away = np.linalg.norm(skin - top, axis=1)

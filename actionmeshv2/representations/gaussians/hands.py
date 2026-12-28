@@ -260,7 +260,7 @@ def _fit(
     rest: np.ndarray, faces: np.ndarray, hand: Hand, solid: np.ndarray, unit: float
 ) -> _Fit | None:
     """Lay a hand of the body on the points of the asset, from several places."""
-    points, weights, _ = _all_over(rest, faces, hand, SAMPLES)
+    points, weights, _ = all_over(rest, faces, hand, SAMPLES)
     whole = hand.weights.sum(axis=1)
     rng = np.random.default_rng(0)
 
@@ -457,7 +457,7 @@ def find_fingers(
         unit = np.ptp(skin[:, 1]) / 1.7
         whole = 1 - np.linalg.norm(rest - joints[0], axis=1) / (WRIST * unit)
         whole = np.where(labels >= 0, 1, whole.clip(0, 1))
-        points, weights, out = _all_over(skin, faces, hand, SKINNED)
+        points, weights, out = all_over(skin, faces, hand, SKINNED)
         order = [0, *(k for finger in hand.fingers for k in finger)]
         return Fingers(
             rest, labels == 0, joints[0], whole, bones, points, out, weights[:, order]
@@ -486,26 +486,41 @@ def skin_of(points: np.ndarray, fingers: Fingers) -> tuple[np.ndarray, np.ndarra
     return places, ways / np.linalg.norm(ways, axis=1, keepdims=True)
 
 
-def _all_over(
-    rest: np.ndarray, faces: np.ndarray, hand: Hand, count: int
+def all_over(
+    skin: np.ndarray,
+    faces: np.ndarray,
+    hand: Hand,
+    count: int,
+    rest: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Points all over the skin of a hand, as the vertices may be far apart: (N, 3) where,
-    (N, B) how much each goes with its bones, and (N, 3) the way out."""
+    (N, B) how much each goes with its bones, and (N, 3) the way out.
+
+    Args:
+        skin, faces: (V, 3) and (F, 3) the body.
+        rest: (V, 3) the body in the pose that tells which points, by default the same: they
+            are then the same ones in all poses.
+    """
+    rest = skin if rest is None else rest
     whole = hand.weights.sum(axis=1)
     corners = faces[whole[faces].min(axis=1) > 0.5]
-    a, b, c = (rest[corners[:, i]] for i in range(3))
-    ways = np.cross(b - a, c - a)
-    areas = np.linalg.norm(ways, axis=1)
+    areas = np.linalg.norm(_ways(rest, corners), axis=1)
     rng = np.random.default_rng(0)
-    chosen = rng.choice(len(corners), count, p=areas / areas.sum())
+    chosen = corners[rng.choice(len(corners), count, p=areas / areas.sum())]
     parts = rng.dirichlet(np.ones(3), count)
-    points = np.einsum("nc,nci->ni", parts, rest[corners[chosen]])
-    weights = np.einsum("nc,ncb->nb", parts, hand.weights[corners[chosen]])
+    points = np.einsum("nc,nci->ni", parts, skin[chosen])
+    weights = np.einsum("nc,ncb->nb", parts, hand.weights[chosen])
     weights /= weights.sum(axis=1, keepdims=True)
     # Triangles may be all turned inside out.
-    a, b, c = (rest[faces[:, i]] - rest.mean(axis=0) for i in range(3))
-    sign = np.sign((a * np.cross(b, c)).sum())
-    return points, weights, sign * ways[chosen] / areas[chosen, None]
+    a, b, c = (skin[faces[:, i]] - skin.mean(axis=0) for i in range(3))
+    ways = np.sign((a * np.cross(b, c)).sum()) * _ways(skin, chosen)
+    ways /= np.maximum(np.linalg.norm(ways, axis=1, keepdims=True), 1e-12)
+    return points, weights, ways
+
+
+def _ways(skin: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    a, b, c = (skin[corners[:, i]] for i in range(3))
+    return np.cross(b - a, c - a)
 
 
 @dataclass

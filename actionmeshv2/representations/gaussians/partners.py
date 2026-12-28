@@ -14,7 +14,7 @@ show it.
 """
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import torch
@@ -29,6 +29,7 @@ from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.hands import skin_of, wrist
+from actionmeshv2.representations.gaussians.unseen import UnseenHand, find_unseen
 from scipy.ndimage import (
     distance_transform_edt,
     gaussian_filter1d,
@@ -84,6 +85,7 @@ class Person:
         arms: See ``follow_arms``; empty if no body tells.
         body: What a model of the body sees of this person.
         asset_frame: The frame that shows the pose of the asset.
+        unseen: The hands that the asset does not have, for these arms.
     """
 
     frames: list[Gaussians]
@@ -93,6 +95,16 @@ class Person:
     arms: list[Arm]
     body: BodyMotion | None
     asset_frame: int = 0
+    unseen: dict[int, UnseenHand] = field(default_factory=dict)
+
+    def with_all_hands(self) -> "Person":
+        """The same, with the hands that the asset does not have."""
+        if not self.arms or self.body is None:
+            return self
+        arms, unseen = find_unseen(
+            self.frames, self.arms, self.body, self.cameras, self.asset_frame
+        )
+        return replace(self, arms=arms, unseen=unseen)
 
 
 @dataclass
@@ -217,12 +229,13 @@ def join_hands(
     clasped = []
     for a, b, run, shifts in _contacts(first, second, height):
         contacts.append(Contact((a, b), (int(run[0]), int(run[-1]))))
-        if first.arms[a].fingers is not None and second.arms[b].fingers is not None:
+        if _known(first, a) and _known(second, b):
             for k, (arm, frames, move, spin) in enumerate(
                 _clasped(people, (a, b), run, shifts, height)
             ):
                 moves[k][arm, frames], spins[k][arm, frames] = move, spin
-            clasped.append(((a, b), frames))
+            if a not in first.unseen and b not in second.unseen:
+                clasped.append(((a, b), frames))
             continue
         for t, value in zip(run, median_filter(shifts, 5, mode="nearest"), strict=True):
             hand, other = _hand(first, a, t), _hand(second, b, t)
@@ -285,12 +298,16 @@ def _clasped(
         np.isin(frames, np.arange(run[0], run[-1] + 1)).astype(float),
         np.interp(frames, run, median_filter(shifts, 5, mode="nearest")),
         unit,
+        not any(arm in p.unseen for p, arm in zip(people, arms, strict=True)),
     )
     limbs = [person.arms[arm] for person, arm in zip(people, arms, strict=True)]
     for n, t in enumerate(frames):
         for k, (person, limb) in enumerate(zip(people, limbs, strict=True)):
             now = _points(person.frames[t])[limb.index]
-            away = wrist(now, limb.fingers) - hands[k].middles[n]
+            end = now[limb.hand].mean(axis=0)
+            if limb.fingers is not None:
+                end = wrist(now, limb.fingers)
+            away = end - hands[k].middles[n]
             turned = Rotation.from_rotvec(turns[k, n]).apply(away)
             moves[k, n] += turned - away
         # Where an arm is too short, that of the other person does the rest.
@@ -328,16 +345,19 @@ def _pressed(
 def _in_motion(person: Person, arm: int, frames: np.ndarray, unit: float) -> HandMotion:
     """A hand at some frames, and what is around it of the same person."""
     limb = person.arms[arm]
-    assert limb.fingers is not None
-    whole = np.zeros(len(person.frames[0].positions))
-    whole[limb.index] = limb.fingers.whole
     solid = _solid_ones(person.frames[0])
+    # For an unseen hand, the end of the arm goes with it.
+    whole = np.zeros(len(solid))
+    whole[limb.index] = limb.hand / 2 if limb.fingers is None else limb.fingers.whole
     cuff = _some(np.flatnonzero(solid & (whole > 0) & (whole < 1)), HANDFUL)
     others = solid & (whole <= 0)
     skins, cuffs, rests = [], [], []
     for t in frames:
         points = _points(person.frames[t])
-        skins.append(skin_of(points[limb.index], limb.fingers))
+        if limb.fingers is None:
+            skins.append(person.unseen[arm].at(t, points, person.cameras))
+        else:
+            skins.append(skin_of(points[limb.index], limb.fingers))
         cuffs.append(points[cuff])
         away = np.linalg.norm(points - skins[-1][0].mean(axis=0), axis=1)
         rests.append(points[_some(np.flatnonzero(others & (away < BY * unit)), SOME)])
@@ -715,6 +735,11 @@ def _pairs(first: Person, second: Person) -> list[tuple[int, int]]:
     return [(a, b) for a in _with_a_hand(first) for b in _with_a_hand(second)]
 
 
+def _known(person: Person, arm: int) -> bool:
+    """Whether the skin of the hand is known, not only some points of it."""
+    return person.arms[arm].fingers is not None or arm in person.unseen
+
+
 def _with_a_hand(person: Person) -> list[int]:
     """The arms whose hand the asset shows."""
     return [arm for arm in range(len(person.arms)) if len(_hand(person, arm, 0))]
@@ -746,6 +771,10 @@ def _solid(frame: Gaussians) -> np.ndarray:
 def _hand(person: Person, arm: int, t: int) -> np.ndarray:
     """(N, 3) some of the Gaussians of a hand."""
     limb, frame = person.arms[arm], person.frames[t]
+    if arm in person.unseen:
+        return _some(
+            person.unseen[arm].at(t, _points(frame), person.cameras)[0], HANDFUL
+        )
     index = limb.index[limb.hand]
     index = index[(frame.opacities.cpu().numpy() > SOLID)[index]]
     index = index[:: max(1, len(index) // HANDFUL)]
