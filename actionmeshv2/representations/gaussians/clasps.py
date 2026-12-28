@@ -31,10 +31,12 @@ WAY, STEP = 0.15, 0.005
 SOFT, DEEPEST, NEXT = 0.003, 0.04, 0.01
 AGREE = 4  # points of the skin next to one that is inside, all of which tell so
 PRESSES, EVEN = 10, 40  # times that skin gives way; points next to it that go with it
+WIDE = 0.06  # from which a gap does not get worse
 CELL, FEWEST = 0.008, 6  # to compare which one is in front; cells that tell it
 # Weights: of the share of the skin that is inside, of that on the other hand, up to some, of
 # the cells that show the wrong one, of a place far from the one told, and of a jump
 INSIDE, LAID, ENOUGH, FRONT, RATHER, STEADY = 10.0, 1.0, 0.1, 2.0, 0.05, 0.05
+APART = 2.0  # of a gap
 
 
 @dataclass
@@ -250,11 +252,12 @@ class _Fit:
     def _along(
         self, moves: np.ndarray, turns: np.ndarray, t: int, steps: np.ndarray
     ) -> np.ndarray:
-        """(3, S) for each step of the second hand along the view at a frame, the shares of
-        the skin inside the other hand and on it, and of the cells that show the wrong one.
-        """
-        parts = np.zeros((3, len(steps)))
-        points, normals, _ = self.posed(moves, turns, t)
+        """(4, S) for each step of the second hand along the view at a frame, the shares of
+        the skin inside the other hand and on it, and of the cells that show the wrong one;
+        and how far a hand is from the other one or its wrist."""
+        parts = np.zeros((4, len(steps)))
+        parts[3] = np.inf
+        points, normals, cuffs = self.posed(moves, turns, t)
         for i in range(2):
             tree = cKDTree(points[1 - i])
             some = slice(0, LOOKED // 2)
@@ -271,6 +274,9 @@ class _Fit:
             close *= facing & ~deep
             parts[0] += deep.mean(axis=1) / 2
             parts[1] += close.mean(axis=1) / 2
+            arm = cKDTree(np.concatenate([points[1 - i], cuffs[1 - i]]))
+            gaps = np.sort(arm.query(here)[0], axis=1)[:, : max(1, here.shape[1] // 20)]
+            parts[3] = np.minimum(parts[3], gaps.mean(axis=1))
         _, near, _, owner = self.cells(points, t)
         if len(owner) >= FEWEST:
             front = np.sign(near[:, 1] + steps[:, None] - near[:, 0])
@@ -285,6 +291,9 @@ class _Fit:
         costs = INSIDE * self.solid * parts[:, 0]
         costs -= LAID * touch * np.sqrt((parts[:, 1] / ENOUGH).clip(0, 1))
         costs += FRONT * touch * parts[:, 2]
+        # Far from it, nothing else tells which way it is.
+        far = (parts[:, 3] / self.unit - NEXT) / WIDE
+        costs += APART * touch * far.clip(0, 1)
         costs += RATHER * ((steps - starts[:, None]) / (ALONG * self.unit)) ** 2
         # The cheapest way through all the frames.
         jumps = STEADY * (np.subtract.outer(steps, steps) / (STEP * self.unit)) ** 2
