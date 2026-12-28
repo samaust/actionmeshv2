@@ -14,6 +14,7 @@ from actionmeshv2.representations.gaussians.bodies import (
     _in_scene,
     _neighbors,
     limbs_of,
+    stretch,
 )
 from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
@@ -21,6 +22,7 @@ from actionmeshv2.representations.gaussians.hands import _joints, all_over, find
 
 # In heights of a person: how far from the wrist the arm may end, and how long this end is
 SHORT, STUMP = 0.1, 0.02
+LACKS = 1.25  # times longer that it would be with this end, at most
 FEWEST = 20  # Gaussians there
 SKINNED = 1500  # points of the skin of the hand
 
@@ -100,16 +102,21 @@ def find_unseen(
         spot, _ = cameras.project(spot + cameras.eyes[asset_frame], at[:1])
         index = arms[k].index
         away = np.linalg.norm(pixels[index] - spot, axis=1) / size
-        away[~solid[index]] = np.inf
+        away[~solid[index] | (arms[k].share < 0.5)] = np.inf
         nearest = np.partition(away, FEWEST)[FEWEST] if len(away) > FEWEST else np.inf
         end = away < nearest + STUMP
         if nearest > SHORT:
             continue
-        out[k] = replace(arms[k], hand=end)
         points, normals = [], []
         for x in skin:
             place, _, way = all_over(x, body.faces, own[0], SKINNED, skin[0])
             points.append(place)
             normals.append(way)
         found[k] = UnseenHand(np.array(points), np.array(normals), wrists, index[end])
+        # What it lacks to the wrist comes on top of how much longer it may get.
+        arm = replace(arms[k], hand=end)
+        joint = found[k].wrist(asset_frame, places, cameras)
+        lacks = joint - places[index[end]].mean(axis=0)
+        arm.longer = arm.longer * min(stretch(places[index], arm, lacks), LACKS)
+        out[k] = arm
     return out, found

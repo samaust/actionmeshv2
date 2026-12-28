@@ -226,7 +226,7 @@ def join_hands(
     contacts = []
     moves = [np.full((len(p.arms), count, 3), np.nan) for p in people]
     spins = [np.zeros((len(p.arms), count, 3)) for p in people]
-    clasped = []
+    clasped, holding = [], []
     for a, b, run, shifts in _contacts(first, second, height):
         contacts.append(Contact((a, b), (int(run[0]), int(run[-1]))))
         if _known(first, a) and _known(second, b):
@@ -236,6 +236,8 @@ def join_hands(
                 moves[k][arm, frames], spins[k][arm, frames] = move, spin
             if a not in first.unseen and b not in second.unseen:
                 clasped.append(((a, b), frames))
+            else:
+                holding.append(((a, b), run))
             continue
         for t, value in zip(run, median_filter(shifts, 5, mode="nearest"), strict=True):
             hand, other = _hand(first, a, t), _hand(second, b, t)
@@ -248,6 +250,13 @@ def join_hands(
         people[k] = _with_hands(people[k], moves[k], told, spins=spins[k])
     for arms, frames in clasped:
         _pressed(people, arms, frames, height / 1.7)
+    for arms, run in holding:
+        for k in range(2):
+            person, other = people[k], people[1 - k]
+            if arms[k] in person.unseen and arms[1 - k] not in other.unseen:
+                more = np.full_like(moves[k], np.nan)
+                more[arms[k], run] = _held(person, other, arms[:: 1 - 2 * k], run)
+                people[k] = _with_hands(person, more, [])
 
     # The other hands may lie on the body, which does not move for them.
     for k in range(2):
@@ -321,6 +330,25 @@ def _clasped(
             moves[k, n] -= short
             moves[1 - k, n] -= short
     return [(arm, frames, moves[k], turns[k]) for k, arm in enumerate(arms)]
+
+
+def _held(
+    person: Person, other: Person, arms: tuple[int, int], run: np.ndarray
+) -> np.ndarray:
+    """(K, 3) how much farther than the wrist the arm of someone goes, whose hand is not
+    drawn, in the frames of a contact: until the hand that holds it, as nothing else would
+    fill the gap."""
+    end = person.unseen[arms[0]].stump
+    limb = other.arms[arms[1]]
+    hand = limb.index[limb.fingers.whole > 0.5]
+    hand = hand[_solid_ones(other.frames[0])[hand]]
+    out = np.empty((len(run), 3))
+    for n, t in enumerate(run):
+        place = _points(person.frames[t])[end].mean(axis=0)
+        points = _points(other.frames[t])
+        near = cKDTree(points[hand]).query(place, k=min(TIES, len(hand)))[1]
+        out[n] = points[hand[near]].mean(axis=0) - place
+    return gaussian_filter1d(out, 1, axis=0, mode="nearest")
 
 
 def _pressed(

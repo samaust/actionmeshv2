@@ -163,9 +163,9 @@ def lay_hands(
     hands: list[Hand],
     solid: np.ndarray,
     asset_frame: int,
-) -> np.ndarray:
+) -> tuple[np.ndarray, list[Hand]]:
     """(T, V, 3) the skin of a body, its hands laid on those of the asset in the frame
-    that shows its pose, and posed as before in the others.
+    that shows its pose, and posed as before in the others; and the hands that it has.
 
     Args:
         skin, faces: (T, V, 3) and (F, 3) the body, about in place.
@@ -174,15 +174,16 @@ def lay_hands(
     """
     rest = skin[asset_frame]
     unit = np.ptp(solid[:, 1]) / 1.7
-    out = skin.copy()
+    out, laid = skin.copy(), []
     for hand in hands:
         fit = _fit(rest, faces, hand, solid, unit)
         if fit is None:
             continue
+        laid.append(hand)
         for t, vertices in enumerate(skin):
             kept = max(1 - abs(t - asset_frame) / BACK, 0)
             out[t] += fit.change(rest, vertices, KEPT + (1 - KEPT) * kept)
-    return out
+    return out, laid
 
 
 @dataclass
@@ -449,7 +450,7 @@ def find_fingers(
     """The fingers of the arm of an asset, from the skin next to its points.
 
     Args:
-        hands: Those of the body.
+        hands: Those of the body that the asset has.
         skin, faces: (V, 3) and (F, 3) the body in the frame of the asset, hands laid on it.
         nearest: (N,) the point of the skin next to each point.
         rest: (N, 3) the points.

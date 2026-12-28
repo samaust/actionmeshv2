@@ -50,6 +50,7 @@ RINGS = 2  # of neighbors around a point of the skin, which tell how it turns
 STEPS = 30  # to place the body on the asset
 STILL = 0.05  # share of an arm in a point, under which it belongs to the trunk
 SOME, AROUND = 24, 32  # frames, and neighbors, that tell clothes from an arm
+LIMB = 2000  # Gaussians that tell how much an arm without a hand goes with the body
 CLOSE = 0.01  # heights from the skin of a hand that is laid on the asset
 APART = 0.04  # heights between an arm and the trunk that tell with which a point goes
 HAND = 0.75  # of the length of an arm, from where on it is the hand
@@ -96,12 +97,14 @@ class Arm:
         index, share: (N,) which ones, and how much they belong to it, up to 1.
         hand: (N,) booleans: those of the hand.
         fingers: Its fingers, if the bones of the body are known.
+        longer: How many times longer it may get, to reach something.
     """
 
     index: np.ndarray
     share: np.ndarray
     hand: np.ndarray
     fingers: Fingers | None = None
+    longer: float = LONGER
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -157,12 +160,18 @@ def follow_arms(
         turn, move = _rigid(moved[t, trunk], positions[t, trunk], near)
         skin[t] = skin[t] @ turn.T + move
     hands: list[Hand] = []
+    hidden: list[np.ndarray] = []  # arms whose hand the asset does not have
     if body.bones is not None and body.parents is not None:
         hands = find_hands(body.bones, body.parents, body.arms, links)
         skin, wrong = steady_hands(skin, hands, asset_frame)
         if wrong:
             logger.info(f"Hands of the body turned away and back: {wrong} left out")
-        skin = lay_hands(skin, body.faces, hands, solid, asset_frame)
+        skin, hands = lay_hands(skin, body.faces, hands, solid, asset_frame)
+        hidden = [
+            limb
+            for limb in limbs_of(body, links)
+            if not any(hand.weights[limb].any() for hand in hands)
+        ]
     turns = _turns(skin, asset_frame, links)
 
     ties = _Ties(skin[asset_frame], body.arms, positions[asset_frame])
@@ -173,7 +182,12 @@ def follow_arms(
     new_rotations = _between(rotations, turned, ties.arms)
 
     ties = _Ties(skin[asset_frame], body.arms, centers)
+    whole = ties.arms
     ties.arms = _without_clothes(frames, ties, skin, turns, positions, asset_frame)
+    for limb in hidden:
+        own = np.flatnonzero(np.isin(ties.near[:, 0], limb) & (whole > 0))
+        solids = (posed.opacities > SOLID).cpu().numpy()[own]
+        ties.arms[own] = _limb(whole[own], ties.arms[own], centers[own], solids)
     for hand in hands:
         # Fingers may hang beside clothes, but this skin is laid on theirs.
         own = hand.weights.sum(axis=1)[ties.near[:, 0]] > 0.5
@@ -400,7 +414,14 @@ def _stretched(
         hand = wrist(now, arm.fingers)
     turn = _towards(hand - shoulder, hand + move - shoulder)
     longer = np.linalg.norm(hand + move - shoulder) / np.linalg.norm(hand - shoulder)
-    return shoulder, hand, turn, float(np.clip(longer, 1 / LONGER, LONGER))
+    return shoulder, hand, turn, float(np.clip(longer, 1 / LONGER, arm.longer))
+
+
+def stretch(now: np.ndarray, arm: Arm, move: np.ndarray) -> float:
+    """How much longer an arm gets for its hand to move, at least 1. See ``_stretched``."""
+    shoulder, hand, _, _ = _stretched(now, arm, move)
+    lengths = np.linalg.norm([hand + move - shoulder, hand - shoulder], axis=1)
+    return max(float(lengths[0] / lengths[1]), 1.0)
 
 
 def _reached(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
@@ -426,7 +447,10 @@ def _swung(
     """
     now = points[arm.index]
     shoulder, hand, turn, longer = _stretched(now, arm, move)
-    goals = shoulder + longer * (now - shoulder) @ turn.T
+    # Longer, not thicker.
+    axis = (hand - shoulder) / np.linalg.norm(hand - shoulder)
+    goals = now - shoulder
+    goals = shoulder + (goals + (longer - 1) * np.outer(goals @ axis, axis)) @ turn.T
     loose = arm.share
     if arm.fingers is not None:
         # The picture shows well how the hand is turned: it stays so, but for the spin.
@@ -621,6 +645,26 @@ def _without_clothes(
         part = part[near].mean(axis=1)
     arms[some] *= np.clip((part - 0.25) / 0.5, 0, 1)
     return arms
+
+
+def _limb(
+    whole: np.ndarray, share: np.ndarray, places: np.ndarray, solid: np.ndarray
+) -> np.ndarray:
+    """(N,) how much Gaussians belong to an arm whose hand the asset does not have, from
+    how much they would without clothes, and seem to. ActionMeshV2 often moves such an arm
+    too little: all of it then seems to be loose clothes. These go much less with it than
+    what is around them."""
+    part = share / np.maximum(whole, 1e-6)
+    if solid.sum() < LIMB:
+        return share
+    near = cKDTree(places[solid]).query(places, k=LIMB)[1]
+    usual = np.median(part[solid][near], axis=1)
+    kept = (4 * part / np.maximum(usual, 0.25)).clip(0, 1)
+    near = cKDTree(places).query(places, k=AROUND)[1]
+    for _ in range(3):
+        kept = kept[near].mean(axis=1)
+    trust = np.clip((usual - 0.25) / 0.25, 0, 1)
+    return whole * np.maximum(part, trust * kept)
 
 
 def seen_by(body: BodyMotion, camera: Camera, t: int) -> np.ndarray:
