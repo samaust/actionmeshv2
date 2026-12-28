@@ -37,6 +37,7 @@ CELL, FEWEST = 0.008, 6  # to compare which one is in front; cells that tell it
 # the cells that show the wrong one, of a place far from the one told, and of a jump
 INSIDE, LAID, ENOUGH, FRONT, RATHER, STEADY = 10.0, 1.0, 0.1, 2.0, 0.05, 0.05
 APART = 2.0  # of a gap
+SHY = 2.0  # weight of what hides behind the other hand, against what shows in a wrong place
 
 
 @dataclass
@@ -383,13 +384,25 @@ class _Fit:
         )[::-1]
         to = closest[:, at[which, 1], at[which, 0]].T + shown.low + 0.5
         shares = np.full(len(which), 1 / len(pixels))
+        softs = np.full(len(which), soft)
+        if shown.own.any():
+            # The other hand may hide some of it, but better not more than it has to.
+            behind = np.flatnonzero((taken & ~shown.own)[at[:, 1], at[:, 0]])
+            closest = distance_transform_edt(
+                ~shown.own, return_distances=False, return_indices=True
+            )[::-1]
+            out = closest[:, at[behind, 1], at[behind, 0]].T + shown.low + 0.5
+            which, to = np.concatenate([which, behind]), np.concatenate([to, out])
+            shares = np.concatenate([shares, np.full(len(behind), SHY / len(pixels))])
+            softs = np.concatenate([softs, np.full(len(behind), FAR * self.unit)])
         if len(shown.targets) >= FEWEST:
             near = cKDTree(pixels).query(shown.targets)[1]
             which = np.concatenate([which, near])
             to = np.concatenate([to, shown.targets])
             shares = np.concatenate([shares, np.full(len(near), 1 / len(near))])
+            softs = np.concatenate([softs, np.full(len(near), soft)])
         gaps = (to - pixels[which]) / self.scales[t]
-        trust = SEEN * shares * (soft / ((gaps**2).sum(axis=1) + soft**2)) ** 2
+        trust = SEEN * shares * (softs / ((gaps**2).sum(axis=1) + softs**2)) ** 2
         for axis, gap in zip(self.cameras.axes[t][:2], gaps.T, strict=True):
             turned = np.cross(arms[which], axis)
             slopes = np.hstack([np.broadcast_to(axis, turned.shape), turned])
