@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
-from actionmeshv2.representations.gaussians.cameras import Cameras
+from actionmeshv2.representations.gaussians.cameras import Cameras, towards
 from actionmeshv2.representations.gaussians.gaussians import (
     _quaternion_multiply,
     Gaussians,
@@ -37,8 +37,13 @@ from actionmeshv2.representations.gaussians.hands import (
     wrist,
 )
 from actionmeshv2.representations.gaussians.matching import Camera
+from actionmeshv2.representations.gaussians.steady import (
+    SHORTEST,
+    steadied,
+    strengths,
+)
 from scipy import sparse
-from scipy.ndimage import median_filter
+from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
@@ -53,6 +58,7 @@ SOME, AROUND = 24, 32  # frames, and neighbors, that tell clothes from an arm
 LIMB = 2000  # Gaussians that tell how much an arm without a hand goes with the body
 CLOSE = 0.01  # heights from the skin of a hand that is laid on the asset
 APART = 0.04  # heights between an arm and the trunk that tell with which a point goes
+TOLD = 40  # points of the end of an arm that tell how it moves
 HAND = 0.75  # of the length of an arm, from where on it is the hand
 # Share of an object that a hand behind it may seem to hide; share of this hand that may be
 # in it, as fingers are soft
@@ -148,6 +154,7 @@ def follow_arms(
     skin = _in_scene(body, cameras)
     skin = _on_asset(skin, solid, body.arms, cameras, asset_frame)
     links = _neighbors(body.faces, skin.shape[1])
+    limbs = limbs_of(body, links)
 
     # The trunk goes as the nodes tell: the body is only as good as its place there.
     ties = _Ties(skin[asset_frame], body.arms, positions[asset_frame])
@@ -166,10 +173,12 @@ def follow_arms(
         skin, wrong = steady_hands(skin, hands, asset_frame)
         if wrong:
             logger.info(f"Hands of the body turned away and back: {wrong} left out")
+    skin = _steady_limbs(skin, body.arms, limbs, cameras)
+    if body.bones is not None and body.parents is not None:
         skin, hands = lay_hands(skin, body.faces, hands, solid, asset_frame)
         hidden = [
             limb
-            for limb in limbs_of(body, links)
+            for limb in limbs
             if not any(hand.weights[limb].any() for hand in hands)
         ]
     turns = _turns(skin, asset_frame, links)
@@ -233,6 +242,43 @@ def follow_arms(
     )
 
 
+def _steady_limbs(
+    skin: np.ndarray, arms: np.ndarray, limbs: list[np.ndarray], cameras: Cameras
+) -> np.ndarray:
+    """(T, V, 3) a skin whose arms do not tremble. The model of the body sees one picture at
+    a time, and is several times more wrong along the line of sight than across it."""
+    out = skin.copy()
+    if not limbs or len(skin) < SHORTEST:
+        return out
+    # Where the arms leave the trunk, points are of the one next to them.
+    tops = np.setdiff1d(np.flatnonzero(arms > 0), np.concatenate(limbs))
+    gaps = [cKDTree(skin[0, limb]).query(skin[0, tops])[0] for limb in limbs]
+    owner = np.argmin(gaps, axis=0)
+    for k, limb in enumerate(limbs):
+        # The end of the arm, which moves the most, tells for all of it.
+        end = _end(skin[0], arms, limb)
+        rays = skin[:, end].mean(axis=1) - cameras.eyes
+        rays = gaussian_filter1d(rays, FADE, axis=0, mode="nearest")
+        rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+        part = np.concatenate([limb, tops[owner == k]])
+        some = np.flatnonzero(np.isin(part, end[:: max(1, len(end) // TOLD)]))
+        depths = np.einsum("tvi,ti->tv", skin[:, part], rays)
+        across = skin[:, part] - depths[..., None] * rays[:, None]
+        told = across[:, some].reshape(len(skin), -1)
+        depths = steadied(depths, strengths(depths[:, some]))
+        calm = steadied(across, strengths(told)) + depths[..., None] * rays[:, None]
+        out[:, part] += arms[part, None] * (calm - skin[:, part])
+    return out
+
+
+def _end(skin: np.ndarray, arms: np.ndarray, limb: np.ndarray) -> np.ndarray:
+    """The points of the skin of an arm that are of its hand."""
+    # From where it leaves the trunk to the end of the fingers.
+    top = skin[limb[arms[limb] < 0.9]].mean(axis=0)
+    away = np.linalg.norm(skin[limb] - top, axis=1)
+    return limb[away > HAND * away.max()]
+
+
 def limbs_of(body: BodyMotion, links: sparse.csr_matrix) -> list[np.ndarray]:
     """The points of the skin of each arm."""
     limbs = np.flatnonzero(body.arms > 0.5)
@@ -252,12 +298,9 @@ def _arms(
     """The Gaussians of each arm, from the skin that they are tied to."""
     out = []
     for limb in limbs_of(body, links):
-        # From where it leaves the trunk to the end of the fingers.
-        top = skin[limb[body.arms[limb] < 0.9]].mean(axis=0)
-        away = np.linalg.norm(skin - top, axis=1)
         inside, hand = np.zeros((2, len(skin)), bool)
         inside[limb] = True
-        hand[limb] = away[limb] > HAND * away[limb].max()
+        hand[_end(skin, body.arms, limb)] = True
         nearest = ties.near[:, 0]
         index = np.flatnonzero(inside[nearest] & (ties.arms > 0))
         fingers = find_fingers(hands, skin, body.faces, nearest[index], centers[index])
@@ -412,7 +455,7 @@ def _stretched(
         hand = now[arm.hand].mean(axis=0)
     else:
         hand = wrist(now, arm.fingers)
-    turn = _towards(hand - shoulder, hand + move - shoulder)
+    turn = towards(hand - shoulder, hand + move - shoulder)
     longer = np.linalg.norm(hand + move - shoulder) / np.linalg.norm(hand - shoulder)
     return shoulder, hand, turn, float(np.clip(longer, 1 / LONGER, arm.longer))
 
@@ -685,20 +728,10 @@ def _in_scene(body: BodyMotion, cameras: Cameras) -> np.ndarray:
         ray = np.linalg.solve(cameras.intrinsics, [*pixel, 1.0])
         # Another focal length: seen as large from another distance, and the same side.
         place = ray * middle[2] * focal / body.focals[t]
-        turn = _towards(middle, ray)
+        turn = towards(middle, ray)
         seen = (vertices - middle) @ turn.T + place
         out[t] = seen @ cameras.axes[t] + cameras.eyes[t]
     return out
-
-
-def _towards(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """(3, 3) the smallest rotation from a direction to another."""
-    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
-    axis = np.cross(a, b)
-    sine = np.linalg.norm(axis)
-    if sine < 1e-9:
-        return np.eye(3)
-    return Rotation.from_rotvec(axis / sine * np.arctan2(sine, a @ b)).as_matrix()
 
 
 def _on_asset(

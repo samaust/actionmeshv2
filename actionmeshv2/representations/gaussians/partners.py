@@ -29,6 +29,7 @@ from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.hands import skin_of, wrist
+from actionmeshv2.representations.gaussians.steady import slowly
 from actionmeshv2.representations.gaussians.unseen import UnseenHand, find_unseen
 from scipy.ndimage import (
     distance_transform_edt,
@@ -71,6 +72,8 @@ SHORTEST = 3  # frames of a contact, less is a hand that passes
 AWAY = 5  # frames before and after a contact where hands must not go through each other
 BY = 0.25  # meters around a hand where the rest of someone may cover it
 HOLE = 3  # frames that a contact may be lost for
+# Frames of the shortest change of how a hand is moved to touch; weight of the other frames
+LINGER, APART = 7.0, 0.02
 
 
 @dataclass
@@ -424,13 +427,16 @@ def _with_hands(
             continue
         before, after, parts = _fades(len(frames), known)
         values = np.stack([moves[k, known[x]] for x in (before, after)])
-        total = (parts[..., None] * values).sum(axis=0)
+        # No jumps: the animation has the fast part of the motion already.
+        trust = np.full(len(frames), APART)
+        trust[known] = 1
+        total = slowly((parts[..., None] * values).sum(axis=0), LINGER, trust)
         if kept is not None:
             total[kept[k]] = 0
         turns = np.zeros_like(total)
         if spins is not None:
             values = np.stack([spins[k, known[x]] for x in (before, after)])
-            turns = (parts[..., None] * values).sum(axis=0)
+            turns = slowly((parts[..., None] * values).sum(axis=0), LINGER, trust)
         for t in np.flatnonzero(total.any(axis=1)):
             frames[t] = _swung(frames[t], _points(frames[t]), arm, total[t], turns[t])
         told += list(np.linalg.norm(total[known], axis=1))

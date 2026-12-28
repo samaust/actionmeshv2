@@ -9,7 +9,8 @@ pictures, by their outline and their colors, and the nodes moved and turned to m
    not take the body along;
 2. nodes that stay close to each other move together, as rigidly as possible;
 3. each frame starts from the correction of the one before, going away from the frame of
-   the asset, which is exact and stays as it is.
+   the asset, which is exact and stays as it is;
+4. the corrections then change smoothly over the frames.
 
 One camera hardly shows depth: errors along its rays are corrected by the second point only.
 """
@@ -25,6 +26,7 @@ from actionmeshv2.representations.gaussians.gaussians import (
     rasterize,
 )
 from actionmeshv2.representations.gaussians.matching import _window
+from actionmeshv2.representations.gaussians.steady import HELD, slowly
 from PIL import Image
 from scipy.ndimage import binary_dilation
 
@@ -39,6 +41,7 @@ COLOR = 1.0  # weight of the colors, relative to the outline
 RIGID, STEADY, TURNING = 3.0, 0.2, 0.02  # weights of what keeps the nodes together
 AROUND, BESIDE = 4.0, 4  # weight of the pixels this close to what hides the character
 MAX_LIGHT = 1.6  # gain of the colors
+LASTING = 7.0  # frames of the shortest change of a correction
 MIN_SEEN = 0.02  # part of the picture that shows the character, for it to be followed
 
 
@@ -71,6 +74,13 @@ def follow_video(
         for t in side:
             move, turn = follower.follow(t, move, turn, pictures[t], hidden[t])
             moves[t], turns[t] = move, turn
+    # Each frame is matched to its picture alone, so what is found trembles.
+    trust = np.ones(count)
+    trust[asset_frame] = HELD
+    moves, turns = (
+        torch.from_numpy(slowly(x.double().cpu().numpy(), LASTING, trust)).to(x)
+        for x in (moves, turns)
+    )
 
     out = []
     with torch.no_grad():
