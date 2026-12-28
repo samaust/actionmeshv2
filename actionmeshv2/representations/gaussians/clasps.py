@@ -60,12 +60,14 @@ class HandMotion:
 
 @dataclass
 class _Shown:
-    """What a mask shows around a hand: the pixels ``low`` on, which of them are of someone,
-    the closest one of the person, and (P, 2) those that only the hand can cover."""
+    """What a mask shows around a hand: the pixels ``low`` on, which of them are of the
+    person, which are of the other one and may hide the hand, all those of the other one, and
+    (P, 2) those that only the hand can cover."""
 
     low: np.ndarray
-    taken: np.ndarray
-    closest: np.ndarray
+    own: np.ndarray
+    hiding: np.ndarray
+    other: np.ndarray
     targets: np.ndarray
 
 
@@ -161,18 +163,28 @@ class _Fit:
         own = mask[window]
         if not own.any():
             return None
-        free = np.ones(own.shape, bool)
-        at = np.floor(self._pixels(hand.rest[t], t)[0]).astype(int) - low
-        at = at[((at >= 0) & (at < high - low)).all(axis=1)]
-        free[at[:, 1], at[:, 0]] = False
-        if not free.all():
-            free = distance_transform_edt(free) > max(COVERS * scale, 1.5)
+        free = ~self._covers(hand.rest[t], low, own.shape, t)
         rows, columns = np.nonzero(free & own)
         targets = np.stack([columns, rows], axis=1)[:: max(len(rows) // PIXELS, 1)]
-        closest = distance_transform_edt(
-            ~own, return_distances=False, return_indices=True
-        )
-        return _Shown(low, own | other[window], closest[::-1], targets + low + 0.5)
+        # What is of the other person hides the hand if it is in front of it.
+        far = np.median(self._pixels(hand.points[t], t)[1])
+        rest = self.hands[1 - i].rest[t]
+        rest = rest[self._pixels(rest, t)[1] < far]
+        hiding = other[window] & self._covers(rest, low, own.shape, t)
+        return _Shown(low, own, hiding, other[window], targets + low + 0.5)
+
+    def _covers(
+        self, points: np.ndarray, low: np.ndarray, shape: tuple[int, int], t: int
+    ) -> np.ndarray:
+        """Which pixels from ``low`` on are covered by some points."""
+        free = np.ones(shape, bool)
+        at = np.floor(self._pixels(points, t)[0]).astype(int) - low
+        at = at[((at >= 0) & (at < shape[::-1])).all(axis=1)]
+        free[at[:, 1], at[:, 0]] = False
+        if free.all():
+            return ~free
+        radius = max(COVERS * self.scales[t] * self.unit, 1.5)
+        return distance_transform_edt(free) <= radius
 
     def posed(
         self, moves: np.ndarray, turns: np.ndarray, t: int
@@ -300,8 +312,9 @@ class _Fit:
             right = -np.einsum("tij,tj->ti", rather, now)
             square = rather.copy()
             for t in range(count):
+                places = [self._arm(now[t, 6 * i : 6 * i + 6], i, t) for i in range(2)]
                 for i in range(2):
-                    pull, matrix = self._outline(now[t, 6 * i : 6 * i + 6], i, t, soft)
+                    pull, matrix = self._outline(places, i, t, soft)
                     right[t, 6 * i : 6 * i + 6] += pull
                     square[t, 6 * i : 6 * i + 6, 6 * i : 6 * i + 6] += matrix
             gaps = np.diff(now, axis=0)
@@ -329,22 +342,33 @@ class _Fit:
                 now[:, i + 3 : i + 6] = turn.as_rotvec()
         return now
 
-    def _outline(
-        self, now: np.ndarray, i: int, t: int, soft: float
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """What pulls a hand to where the mask shows it, and to cover all that only it can:
-        minus the gradient, and the Hessian."""
-        right, square = np.zeros(6), np.zeros((6, 6))
-        shown, hand = self.shown[i][t], self.hands[i]
-        if shown is None:
-            return right, square
+    def _arm(self, now: np.ndarray, i: int, t: int) -> tuple[np.ndarray, np.ndarray]:
+        """Points of a hand and of its cuff, from its middle, and where they are."""
+        hand = self.hands[i]
         arms = np.concatenate([hand.points[t, :LOOKED], hand.cuff[t]]) - hand.middles[t]
         arms = Rotation.from_rotvec(now[3:]).apply(arms)
-        pixels, _ = self._pixels(arms + hand.middles[t] + now[:3], t)
+        return arms, arms + hand.middles[t] + now[:3]
+
+    def _outline(
+        self, places: list[tuple[np.ndarray, np.ndarray]], i: int, t: int, soft: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """What pulls a hand to where the mask shows it, or where the other hand hides it, and
+        to cover all that only it can: minus the gradient, and the Hessian."""
+        right, square = np.zeros(6), np.zeros((6, 6))
+        shown = self.shown[i][t]
+        if shown is None:
+            return right, square
+        arms, points = places[i]
+        pixels, _ = self._pixels(points, t)
+        hidden = self._covers(places[1 - i][1], shown.low, shown.own.shape, t)
+        taken = shown.own | shown.hiding | (shown.other & hidden)
         at = np.floor(pixels).astype(int) - shown.low
-        at = at.clip(0, np.array(shown.taken.shape[::-1]) - 1)
-        which = np.flatnonzero(~shown.taken[at[:, 1], at[:, 0]])
-        to = shown.closest[:, at[which, 1], at[which, 0]].T + shown.low + 0.5
+        at = at.clip(0, np.array(taken.shape[::-1]) - 1)
+        which = np.flatnonzero(~taken[at[:, 1], at[:, 0]])
+        closest = distance_transform_edt(
+            ~taken, return_distances=False, return_indices=True
+        )[::-1]
+        to = closest[:, at[which, 1], at[which, 0]].T + shown.low + 0.5
         shares = np.full(len(which), 1 / len(pixels))
         if len(shown.targets) >= FEWEST:
             near = cKDTree(pixels).query(shown.targets)[1]

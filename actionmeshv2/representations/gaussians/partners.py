@@ -44,7 +44,7 @@ SOLID = 0.5  # opacity of the Gaussians that show where someone is
 # How wrong the distance is, as a share of it, from the size of the bodies; and what the
 # distance from the ground depends on: degrees of its slope, height of a foot (in heights
 # of a person)
-BODY, SLOPE, FOOT = 0.07, 2.0, 0.015
+BODY, SLOPE, FOOT, LOWEST = 0.07, 2.0, 0.015, 0.2
 # Frames of a drift in depth; nodes next to one that tell of its size, and the part of the
 # way to them that is along the line of sight, at most
 SLOW, TIES, ACROSS = 4.0, 6, 0.6
@@ -471,7 +471,7 @@ def _lows(person: Person, ups: np.ndarray) -> np.ndarray | None:
             points = _seen(person, _solid(frame), t)
             known.append(t)
             lows.append(np.quantile(-points @ ups[t], 0.999))
-    if len(known) < len(person.frames) / 4 or min(lows) <= 0:
+    if len(known) < len(person.frames) / 4 or min(lows) < LOWEST * _height(person):
         return None
     return np.interp(np.arange(len(person.frames)), known, lows)
 
