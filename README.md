@@ -355,6 +355,10 @@ Experimental: tested on four renders and on three real clips.
   single number comes from the ground that both stand on, if their feet are in the pictures, from the size
   of the two bodies, and from the hands that meet. Each of them also drifts in depth, by some centimeters:
   this is reduced the same way.
+- **Hands are solid.** In contact, both hands move and turn a little about the wrist until each has the outline that
+  the masks show, the one that hides the other is in front, their skins touch, and none goes into the other.
+- **A hand inside the other one** does not show in any picture, and the splat has none: the arm then goes on to the hand
+  that holds it, from where the model of the body sees the wrist.
 - **Contact and release.** Two hands touch from when the pictures show no gap between the two people next to
   them until they show one, or until one hand suddenly moves away from the other, if they are about as far
   for 3 frames at least. During a long contact, the two people move in depth too, not only their arms.
@@ -363,11 +367,16 @@ Experimental: tested on four renders and on three real clips.
   8 frames, and only this arm moves. `contacts` in `scene.json` has the frames of each contact, and the arms:
   numbers, or `null` for the body.
 - **`--asset_frame` and `--partner_frame`**: take frames where the arms are away from the body and nothing
-  hides them. If a hand hangs against the trousers in this frame, ActionMeshV2 ties some of the cloth to it:
+  hides them, with open hands if they open in the video: a splat of a closed fist gives ragged fingers when they
+  open. If a hand hangs against the trousers in this frame, ActionMeshV2 ties some of the cloth to it:
   6% of the clothes went with the arms in a rendered dance, 0.3% with better frames.
 - **The splats.** TripoSplat paints the back of someone with what is left of the background around the outline:
-  a man in front of an orange wall gets an orange back. Shrink the mask by 2 pixels and blur it a little before the
-  splat is made; this is much better, but some of it may stay.
+  a man in front of an orange wall gets an orange back. Shrink the mask by 4 pixels (at 1080p) and blur it a little
+  before the splat is made; this is much better, but some of it may stay.
+- **The model of the body** may take the hand of the other person for that of the one it looks at. If they put their
+  hands flat on each other, paint the other person gray before it looks: hands that jump by more than 15 degrees from
+  a frame to the next went from 55 to 29 in the high-five below. When one hand holds the other, this is worse (2 to 85
+  in the tango). Hands that turn away and back within a few frames are left out by themselves.
 - **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
   touch to a single camera, and are joined. This option keeps them apart.
 - Not both `--partner` and `--object` yet. Fingers do not close on the other hand, and nothing keeps bodies
@@ -381,10 +390,14 @@ other person hides the hand, bodies 3 to 5% too large or too small. The whole co
 
 | | Hands from each other in contact | One person from the other | Contact found (true) |
 |---|---|---|---|
-| Handshake | 0.1 cm | 8 cm off | 18-41 (18-41) |
-| High-five | 0.1 cm | 8 cm off | 24-28 (24-27) |
-| Dance, both hands held | 0.2 / 0.1 cm | 6 cm off | 10-52, 12-46 (11-53, 12-47) |
-| Dance, a hand on the side and one on the arm | 0.1 / 0.2 / 0.2 cm | 4 cm off | 11-52, 15-40, 15-43 (11-53, 14-44, 14-45) |
+| Handshake | 0.3 cm | 8 cm off | 18-41 (18-41) |
+| High-five | 0.7 cm | 8 cm off | 24-28 (24-27) |
+| Dance, both hands held | 0.3 / 0.4 cm | 5 cm off | 10-52, 12-46 (11-53, 12-47) |
+| Dance, a hand on the side and one on the arm | 0.3 / 0.2 / 0.2 cm | 4 cm off | 11-52, 15-38, 15-43 (11-53, 14-44, 14-45) |
+
+On 12 pairs of hands of these avatars, seen from four directions, with errors as those of a model of the body, joining them
+leaves 0.6% of their skin inside the other hand (8.7% when they were only brought together), 0.5 cm deep at most
+(1.6), and one hand 2.3 cm from its true place on the other (9.6).
 
 With three sets of errors for each scene (and the true cameras), all 21 contacts are found, and no other: hand to
 hand, they start within 1 frame and end within 2; on the body, they start 1 frame late and end up to 4 early. The two
@@ -392,20 +405,24 @@ people are 2 to 19 cm from where they should be from each other, almost all in d
 pictures. The hands meet, but both may be 3 to 16 cm from their true place, as the arms of the body are.
 
 On three real clips of [Pexels](https://www.pexels.com/), with SAM 2, ViPE and SAM 3D Body, on an A40. There is no truth
-for them: contacts are compared with what the video shows, and the outline of both people with the masks:
+for them: contacts are compared with what the video shows, and the outline of both people with the masks. The distance
+is from the closest part of a hand to the other person, as drawn (median over the frames of each contact):
 
-| | Hands from each other in contact | Outline shared with the video | Contact found (seen by eye) |
+| | Hand from the other person in contact | Outline shared with the video | Contact found (seen by eye) |
 |---|---|---|---|
-| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.4 cm | 86% | 32-51, 69-78 (33-51, 70-78) |
-| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.8 cm | 91% | 12-58, 70-84, 91-94 (12-57, 70-86, 91-95) |
-| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 1.9 cm, 5 at most | 85% | 0-79 (0-79) |
+| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 2.7, 0.1 cm | 90% | 31-51, 69-78 (33-51, 70-78) |
+| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 1.7, 2.2, 0.6 cm | 92% | 10-58, 69-84, 91-95 (12-57, 70-86, 91-95) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 1.4 at most | 88% | 0-79 (0-79) |
 
-- The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, and
-  this is not all found: against the ground, he is 20% too near at the start, 10 to 14% at the handshake, 2% at the
-  fist bump.
-- In the tango, the man's other hand is behind the woman in the frame of his splat, which has none there: it cannot be
-  joined to her back. His back stays a little orange, from the wall.
+- Where a contact is found a few frames too early or too late, the hands are still up to 16 cm apart there.
+- The skins of the two models of the body touch, but the drawn hands may keep other fingers bent than these: this is
+  most of what is left in the high-fives.
+- The beach was run with `--camera_tilt 7`, which the horizon tells. The second man shows a closed fist in the frame of
+  his splat: his open hand looks ragged. He also walks nearer before the handshake, which is not all found.
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
+- In the tango, her hand is inside his all along: the splat has none, and her forearm ends in his fist. Some specks of
+  this forearm stay behind when she turns. His other hand lies on her back in the video for longer than is found
+  (4-14), and is not drawn either. His back stays a little orange, from the wall.
 
 A clip of 80 to 96 frames takes about 15 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
