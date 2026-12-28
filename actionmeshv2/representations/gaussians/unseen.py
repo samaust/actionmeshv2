@@ -73,7 +73,7 @@ def find_unseen(
     """The arms, those without a hand ending at the wrist, and the hands of these."""
     if body.bones is None or body.parents is None:
         return arms, {}
-    lacking = [k for k, arm in enumerate(arms) if not arm.hand.any()]
+    lacking = [k for k, arm in enumerate(arms) if arm.fingers is None]
     links = _neighbors(body.faces, body.vertices.shape[1])
     limbs = limbs_of(body, links)
     if not lacking or len(limbs) != len(arms):

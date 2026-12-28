@@ -23,6 +23,7 @@ logger = logging.getLogger("actionmeshv2")
 FEWEST = 3  # points of the skin of a bone, under which it is left out
 FINGERS = 4  # at least, that leave from the same bone: a hand
 JOLT, SPEED = 35.0, 8.0  # degrees that a hand may turn at once, and more in each frame
+WRONG = 0.08  # farther off than this, in meters too, it is something else, as an arm
 SAMPLES = 2500  # points on the skin of a hand
 SKINNED = 3000  # of those that tell when it touches another one
 WRIST = 0.07  # length of the forearm that takes the turn of the wrist, in meters too
@@ -309,6 +310,12 @@ def _fit(
     fits = [_descend(points, weights, joints, hand, target, unit, x) for x in best]
     cost, turns, places, size = min(fits, key=lambda x: x[0])
     before = np.median(cKDTree(points).query(target)[0])
+    if before > WRONG * unit:
+        logger.warning(
+            f"What is next to a hand of the body is {1000 * before / unit:.0f} mm away: "
+            "not a hand of the asset, its fingers are left"
+        )
+        return None
     moved = _posed(points, weights, joints, turns, places, size)
     after = np.median(cKDTree(moved).query(target)[0])
     logger.info(
