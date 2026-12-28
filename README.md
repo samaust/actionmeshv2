@@ -414,11 +414,15 @@ is from the closest part of a hand to the other person, as drawn (median over th
 
 | | Hand from the other person in contact | Outline shared with the video | Contact found (seen by eye) |
 |---|---|---|---|
-| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 2.7, 0.1 cm | 90% | 31-51, 69-78 (33-51, 70-78) |
-| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 1.7, 2.2, 0.6 cm | 92% | 10-58, 69-84, 91-95 (12-57, 70-86, 91-95) |
-| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 1.4 at most | 88% | 0-79 (0-79) |
+| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 1.1, 0.4 cm | 90% | 31-51, 69-78 (33-51, 70-78) |
+| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.8, 0.6, 0.2 cm | 91% | 10-58, 69-83, 91-95 (12-57, 70-86, 91-95) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 0.9 at most | 87% | 0-79 (0-79) |
 
-- Where a contact is found a few frames too early or too late, the hands are still up to 16 cm apart there.
+- How much a hand shakes, as the second difference of its middle over the frames in a picture 1280 pixels wide: 0.9 and 1.1
+  pixels for the hands that meet on the beach (2.6 and 2.9 without the smoothing), 0.3 and 0.4 for the free ones (1.9 and
+  1.4), 1.4 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
+  alone shook by 6; the claps themselves stay sudden.
+- Where a contact is found a few frames too early or too late, the hands are still up to 9 cm apart there.
 - The skins of the two models of the body touch, but the drawn hands may keep other fingers bent than these: this is
   most of what is left in the high-fives.
 - The beach was run with `--camera_tilt 7`, which the horizon tells. The second man shows a closed fist in the frame of
@@ -426,7 +430,7 @@ is from the closest part of a hand to the other person, as drawn (median over th
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
 - In the tango, her hand is inside his all along: the splat has none, and her forearm ends in his fist. Some specks of
   this forearm stay behind when she turns. His other hand lies on her back in the video for longer than is found
-  (4-14), and is not drawn either. His back stays a little orange, from the wall.
+  (3-16), and is not drawn either. His back stays a little orange, from the wall.
 
 A clip of 80 to 96 frames takes about 15 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
