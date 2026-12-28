@@ -303,13 +303,17 @@ def _clasped(
     limbs = [person.arms[arm] for person, arm in zip(people, arms, strict=True)]
     for n, t in enumerate(frames):
         for k, (person, limb) in enumerate(zip(people, limbs, strict=True)):
-            now = _points(person.frames[t])[limb.index]
-            end = now[limb.hand].mean(axis=0)
-            if limb.fingers is not None:
-                end = wrist(now, limb.fingers)
-            away = end - hands[k].middles[n]
+            points = _points(person.frames[t])
+            now = points[limb.index]
+            if limb.fingers is None:
+                # The end of the arm goes to the wrist, which it may not reach.
+                end = now[limb.hand].mean(axis=0)
+                joint = person.unseen[arms[k]].wrist(t, points, person.cameras)
+            else:
+                end = joint = wrist(now, limb.fingers)
+            away = joint - hands[k].middles[n]
             turned = Rotation.from_rotvec(turns[k, n]).apply(away)
-            moves[k, n] += turned - away
+            moves[k, n] += turned - away + joint - end
         # Where an arm is too short, that of the other person does the rest.
         for k in (0, 1, 0):
             now = _points(people[k].frames[t])[limbs[k].index]

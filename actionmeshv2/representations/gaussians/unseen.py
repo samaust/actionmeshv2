@@ -19,7 +19,8 @@ from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.hands import _joints, all_over, find_hands
 
-STUMP = 0.05  # how near the wrist the end of an arm is, in heights of a person
+# In heights of a person: how far from the wrist the arm may end, and how long this end is
+SHORT, STUMP = 0.1, 0.02
 FEWEST = 20  # Gaussians there
 SKINNED = 1500  # points of the skin of the hand
 
@@ -45,10 +46,21 @@ class UnseenHand:
     ) -> tuple[np.ndarray, np.ndarray]:
         """(N, 3) and (N, 3) its skin and the way out at a frame, as far from the camera as
         the end of the arm, from the (G, 3) Gaussians of the person."""
-        eye, axes = cameras.eyes[t], cameras.axes[t]
+        return self._placed(self.points[t], t, points, cameras), (
+            self.normals[t] @ cameras.axes[t]
+        )
+
+    def wrist(self, t: int, points: np.ndarray, cameras: Cameras) -> np.ndarray:
+        """(3,) the wrist there, which the end of the arm may not reach."""
+        return self._placed(self.wrists[t], t, points, cameras)
+
+    def _placed(
+        self, places: np.ndarray, t: int, points: np.ndarray, cameras: Cameras
+    ) -> np.ndarray:
+        eye = cameras.eyes[t]
         far = np.linalg.norm(points[self.stump].mean(axis=0) - eye)
         size = far / np.linalg.norm(self.wrists[t])
-        return size * self.points[t] @ axes + eye, self.normals[t] @ axes
+        return size * places @ cameras.axes[t] + eye
 
 
 def find_unseen(
@@ -87,9 +99,11 @@ def find_unseen(
         spot = wrists[[asset_frame]] @ cameras.axes[asset_frame]
         spot, _ = cameras.project(spot + cameras.eyes[asset_frame], at[:1])
         index = arms[k].index
-        end = np.linalg.norm(pixels[index] - spot, axis=1) < STUMP * size
-        end &= solid[index]
-        if end.sum() < FEWEST:
+        away = np.linalg.norm(pixels[index] - spot, axis=1) / size
+        away[~solid[index]] = np.inf
+        nearest = np.partition(away, FEWEST)[FEWEST] if len(away) > FEWEST else np.inf
+        end = away < nearest + STUMP
+        if nearest > SHORT:
             continue
         out[k] = replace(arms[k], hand=end)
         points, normals = [], []
