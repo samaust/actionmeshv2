@@ -17,12 +17,15 @@ from dataclasses import dataclass
 import numpy as np
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.matching import Camera
+from actionmeshv2.representations.gaussians.steady import slowly
 from scipy.ndimage import binary_erosion
+from scipy.spatial.transform import Rotation
 
 logger = logging.getLogger("actionmeshv2")
 
 CELL = 8  # pixels of the squares in which depths are compared
 FEWEST = 20  # squares needed
+LASTING = 10.0  # frames of the shortest change of the place of the camera
 
 
 @dataclass
@@ -95,6 +98,40 @@ class Cameras:
         return np.linalg.inv(self.viewmats) @ self.viewmats[frame]
 
 
+def towards(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """(3, 3) the smallest rotation from a direction to another."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    axis = np.cross(a, b)
+    sine = np.linalg.norm(axis)
+    if sine < 1e-9:
+        return np.eye(3)
+    return Rotation.from_rotvec(axis / sine * np.arctan2(sine, a @ b)).as_matrix()
+
+
+def _steady_path(viewmats: np.ndarray) -> np.ndarray:
+    """(T, 4, 4) the path of a camera whose place does not tremble. From frame to frame, a
+    small step aside and a small turn show nearly the same: what is told of a path goes
+    from one to the other, and what is near the camera with it. The background, which tells
+    the path, stays where it is in the pictures."""
+    count = len(viewmats)
+    path = Cameras(viewmats, np.eye(3))
+    eyes, axes = path.eyes, path.axes
+    calm = slowly(eyes, LASTING, np.ones(count))
+    # How far the background is: where the steps and the turns make up for each other.
+    aside = axes[count // 2, :2]
+    steps, turns = (np.diff(x @ aside.T, 2, axis=0) for x in (eyes, axes[:, 2]))
+    both = abs((steps * turns).sum())
+    if count < 3 or both < 1e-12:
+        return viewmats
+    far = (steps**2).sum() / both
+    out = viewmats.copy()
+    for t, (eye, axis) in enumerate(zip(calm, axes, strict=True)):
+        turn = towards(axis[2], eyes[t] + far * axis[2] - eye)
+        out[t, :3, :3] = axis @ turn.T
+        out[t, :3, 3] = -out[t, :3, :3] @ eye
+    return out
+
+
 def moving(
     motion: CameraMotion,
     camera: Camera,
@@ -112,7 +149,8 @@ def moving(
         mask: (H, W) booleans, where this frame shows it.
     """
     scale = _scale(motion.depth(frame), camera, asset, mask)
-    steps = motion.viewmats @ np.linalg.inv(motion.viewmats[frame])
+    path = _steady_path(motion.viewmats)
+    steps = path @ np.linalg.inv(path[frame])
     steps[:, :3, 3] *= scale
     cameras = Cameras(steps @ camera.viewmat, camera.intrinsics)
     eyes = cameras.eyes
