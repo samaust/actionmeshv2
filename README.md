@@ -172,6 +172,10 @@ orientation, place and size.
   hangs on. The hand of the body is laid on that of the splat bone by bone, so that no finger is tied to
   the next one, and where a ball is held, each finger bends a bit more or less to lie on it. Without
   them, the fingers go with the skin that is next to them, maybe that of another finger.
+- **No trembling.** A model of the body sees one picture at a time, and is a bit wrong in another way in each; so is the
+  correction of the motion with the video. The arms are replaced by the motion with the least jerk that stays close to
+  what was told, more where they are slow, less where they are really fast, as when two hands clap. The corrections,
+  and what makes hands touch, change within 7 frames at the least; the place of the camera, within 10.
 - The object must be seen in the first frame.
 - **Light.** Capture the object in an even light: the light in its colors turns with it. The motion
   is found either way, but a ball lit from one side flashes as it spins.
