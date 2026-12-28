@@ -418,8 +418,8 @@ pictures. The hands meet, but both may be 3 to 16 cm from their true place, as t
 
 These numbers are with the hands of the splats, which are perfect here. New hands (`--keep_hands` is off) are painted 12 of
 255 off their true colors where a picture shows them, and 15 where none does. They lie as far from their true place as the
-others before the correction with the video (10 cm, most of it in depth), 0.6 cm from each other in contact (handshake and
-high-five), and 4 and 8 cm from their true place at the end (3.5 and 5). On the ball of the dribble above, with three sets of
+others before the correction with the video (10 cm, most of it in depth), but are then 6 cm from it in the handshake and the
+high-five, where those of the splats are 5 and 4 cm from it. The gap in contact is 0.5 and 1.0 cm. On the ball of the dribble above, with three sets of
 errors, 1 to 2% of the fingers are in it (2 to 3%), and the fingertips 0.4 cm from it.
 
 On three real clips of [Pexels](https://www.pexels.com/), with SAM 2, ViPE and SAM 3D Body, on an A40. There is no truth

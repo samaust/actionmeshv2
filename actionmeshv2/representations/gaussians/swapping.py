@@ -26,12 +26,12 @@ SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 # skin may be from it; and how thick it is at most, with a sleeve
 RING, LONGEST, ASTRAY = (0.005, 0.045), 0.16, 0.12
 LOST, THICK, SIDES = 0.02, 0.06, 12
-FURTHER = 0.05  # how far along the arm a wrist may be from that of the body, at most
 # An old hand: what is this close to that of the body, and what hangs on it by such steps
 LEFT, APART, FARTHEST = 0.03, 0.012, 0.15
 # How far from the end the new hand is made as thick as the arm, and of its color; the share
 # of its size that this may change; and how many Gaussians tell
 JOINED, THIN, TOLD = 0.045, 0.5, 40
+SLEEVE = 0.1  # how much less red than the hand it may be, in logarithms
 STEPS = 15  # to put it around the arm
 ROUND, FLAT, OPAQUE = (
     1.0,
@@ -171,10 +171,6 @@ def _end_of(
         return None
     shift = found
     fit = _fit(rest, faces, one.hand, centers[solid], unit)
-    if fit is not None and cut == 0:
-        # The wrist of the asset is farther along the arm, or less.
-        far = (fit.places[0] - joints[0]) @ along / unit
-        shift = shift + np.clip(far, -FURTHER, FURTHER) * unit * along
     place = joints[0] - cut * along + shift
     past = np.maximum(whole, own * np.clip(1 - (before - cut) / (0.01 * unit), 0, 1))
     # The hand of the asset may be some centimeters off that of the body, or of another
@@ -284,7 +280,12 @@ def _joined(
     change[near] = (share[near] * (ratio - 1))[:, None] * across
     tints = posed.colors[:, 0].double().cpu().numpy()[kept][last] * SH_C0 + 0.5
     tint = np.median(tints[index], axis=1).clip(0, 1)
-    colors[near] += share[near, None] * (tint - colors[near])
+    # Not that of a sleeve, which is less red than skin.
+    red = [
+        np.log(x[:, 0] + 0.02) - np.log(x[:, 1] + 0.02) for x in (tint, colors[near])
+    ]
+    mixed = share[near] * (red[0] > red[1] - SLEEVE)
+    colors[near] += mixed[:, None] * (tint - colors[near])
     return change, colors
 
 
