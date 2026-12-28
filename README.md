@@ -172,6 +172,13 @@ orientation, place and size.
   hangs on. The hand of the body is laid on that of the splat bone by bone, so that no finger is tied to
   the next one, and where a ball is held, each finger bends a bit more or less to lie on it. Without
   them, the fingers go with the skin that is next to them, maybe that of another finger.
+- **New hands.** In a splat made from one picture, hands are small, maybe closed, blurred or half hidden: fingers stick
+  together, with some of the background between them. With `bones` and `parents`, people get new hands instead: the shape
+  is that of the model of the body, the colors are those of the pictures that show each part of them best. What no picture
+  shows is painted as what is next to it on the same side, the palm or the back, on this hand, the forearm or the other
+  hand. They start at the wrist, or where the arm of the splat ends, up to 16 cm before it. A hand of the splat stays if it
+  holds something, or if no picture shows the hand and nothing is in front of it (it may be in a pocket). An arm that the
+  splat does not have gets none. Rings and nails get blurred. `--keep_hands` keeps all those of the splat.
 - **No trembling.** A model of the body sees one picture at a time, and is a bit wrong in another way in each; so is the
   correction of the motion with the video. The arms are replaced by the motion with the least jerk that stays close to
   what was told, more where they are slow, less where they are really fast, as when two hands clap. The corrections,
@@ -361,8 +368,9 @@ Experimental: tested on four renders and on three real clips.
   this is reduced the same way.
 - **Hands are solid.** In contact, both hands move and turn a little about the wrist until each has the outline that
   the masks show, the one that hides the other is in front, their skins touch, and none goes into the other.
-- **A hand inside the other one** does not show in any picture, and the splat has none: the arm then goes on to the hand
-  that holds it, from where the model of the body sees the wrist.
+- **A hand inside the other one** does not show in any picture, and the splat has none. It gets a new one, with the pose
+  that the model of the body guesses, which stays behind the hand that holds it. With `--keep_hands`, the arm goes on to
+  this hand instead, from where the model of the body sees the wrist.
 - **Contact and release.** Two hands touch from when the pictures show no gap between the two people next to
   them until they show one, or until one hand suddenly moves away from the other, if they are about as far
   for 3 frames at least. During a long contact, the two people move in depth too, not only their arms.
@@ -383,7 +391,7 @@ Experimental: tested on four renders and on three real clips.
   in the tango). Hands that turn away and back within a few frames are left out by themselves.
 - **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
   touch to a single camera, and are joined. This option keeps them apart.
-- Not both `--partner` and `--object` yet. Fingers do not close on the other hand, and nothing keeps bodies
+- Not both `--partner` and `--object` yet. Fingers do not close on the other hand, may go into its forearm a bit, and nothing keeps bodies
   from entering each other.
 
 On four rendered scenes (two avatars moved by paired recordings of the
@@ -408,6 +416,12 @@ hand, they start within 1 frame and end within 2; on the body, they start 1 fram
 people are 2 to 19 cm from where they should be from each other, almost all in depth, where it does not show in the
 pictures. The hands meet, but both may be 3 to 16 cm from their true place, as the arms of the body are.
 
+These numbers are with the hands of the splats, which are perfect here. New hands (`--keep_hands` is off) are painted 12 of
+255 off their true colors where a picture shows them, and 15 where none does. They lie as far from their true place as the
+others before the correction with the video (10 cm, most of it in depth), 0.6 cm from each other in contact (handshake and
+high-five), and 4 and 8 cm from their true place at the end (3.5 and 5). On the ball of the dribble above, with three sets of
+errors, 1 to 2% of the fingers are in it (2 to 3%), and the fingertips 0.4 cm from it.
+
 On three real clips of [Pexels](https://www.pexels.com/), with SAM 2, ViPE and SAM 3D Body, on an A40. There is no truth
 for them: contacts are compared with what the video shows, and the outline of both people with the masks. The distance
 is from the closest part of a hand to the other person, as drawn (median over the frames of each contact):
@@ -418,6 +432,9 @@ is from the closest part of a hand to the other person, as drawn (median over th
 | Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.8, 0.6, 0.2 cm | 91% | 10-58, 69-83, 91-95 (12-57, 70-86, 91-95) |
 | Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 0.9 at most | 87% | 0-79 (0-79) |
 
+- These are with the hands of the splats too. New ones were tried on the same clips, not yet with the correction by the
+  video: on frames that are left out when they are painted, they share 71% of the outline of the hands of the video (62% for
+  those of the splats), and their colors are 20 of 255 off (26).
 - How much a hand shakes, as the second difference of its middle over the frames in a picture 1280 pixels wide: 0.9 and 1.1
   pixels for the hands that meet on the beach (2.6 and 2.9 without the smoothing), 0.3 and 0.4 for the free ones (1.9 and
   1.4), 1.4 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera

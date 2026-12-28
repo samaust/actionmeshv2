@@ -14,6 +14,7 @@ and tells where the shoulders are.
 
 import logging
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -37,6 +38,7 @@ from actionmeshv2.representations.gaussians.hands import (
     wrist,
 )
 from actionmeshv2.representations.gaussians.matching import Camera
+from actionmeshv2.representations.gaussians.swapping import swap_hands
 from actionmeshv2.representations.gaussians.steady import (
     SHORTEST,
     steadied,
@@ -47,6 +49,9 @@ from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
+
+if TYPE_CHECKING:
+    from actionmeshv2.representations.gaussians.painted import PaintedHand
 
 logger = logging.getLogger("actionmeshv2")
 
@@ -104,6 +109,7 @@ class Arm:
         hand: (N,) booleans: those of the hand.
         fingers: Its fingers, if the bones of the body are known.
         longer: How many times longer it may get, to reach something.
+        hidden: Whether its hand is a new one that no picture shows.
     """
 
     index: np.ndarray
@@ -111,6 +117,7 @@ class Arm:
     hand: np.ndarray
     fingers: Fingers | None = None
     longer: float = LONGER
+    hidden: bool = False
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -137,6 +144,7 @@ def follow_arms(
     body: BodyMotion,
     cameras: Cameras,
     asset_frame: int = 0,
+    painted: "list[PaintedHand] | None" = None,
 ) -> tuple[list[Gaussians], np.ndarray, np.ndarray, list[Arm]]:
     """The same Gaussians, their arms moved as those of a body, the nodes with them, and
     which Gaussians these arms are.
@@ -147,6 +155,8 @@ def follow_arms(
         body: That of the same person, over the same frames.
         cameras: That of each picture.
         asset_frame: The frame that shows the pose of the asset, which is left as it is.
+        painted: Hands of the body that take the place of those of the asset. There may be
+            more Gaussians then: the new ones are the last.
     """
     posed = frames[asset_frame]
     centers = posed.positions.double().cpu().numpy()
@@ -167,6 +177,8 @@ def follow_arms(
         turn, move = _rigid(moved[t, trunk], positions[t, trunk], near)
         skin[t] = skin[t] @ turn.T + move
     hands: list[Hand] = []
+    made = np.zeros(0, bool)  # the Gaussians of new hands
+    fresh: list[Hand] = []
     hidden: list[np.ndarray] = []  # arms whose hand the asset does not have
     if body.bones is not None and body.parents is not None:
         hands = find_hands(body.bones, body.parents, body.arms, links)
@@ -175,7 +187,13 @@ def follow_arms(
             logger.info(f"Hands of the body turned away and back: {wrong} left out")
     skin = _steady_limbs(skin, body.arms, limbs, cameras)
     if body.bones is not None and body.parents is not None:
+        frames, skin, made, fresh = swap_hands(
+            frames, skin, body.faces, painted or [], asset_frame
+        )
+        bases = [hand.bones[0] for hand in fresh]
+        hands = [hand for hand in hands if hand.bones[0] not in bases]
         skin, hands = lay_hands(skin, body.faces, hands, solid, asset_frame)
+        hands += fresh
         hidden = [
             limb
             for limb in limbs
@@ -190,6 +208,9 @@ def follow_arms(
     turned = turned @ rotations[asset_frame]
     new_rotations = _between(rotations, turned, ties.arms)
 
+    posed = frames[asset_frame]
+    centers = posed.positions.double().cpu().numpy()
+    made = np.pad(made, (0, len(centers) - len(made)))
     ties = _Ties(skin[asset_frame], body.arms, centers)
     whole = ties.arms
     ties.arms = _without_clothes(frames, ties, skin, turns, positions, asset_frame)
@@ -202,9 +223,11 @@ def follow_arms(
         own = hand.weights.sum(axis=1)[ties.near[:, 0]] > 0.5
         own &= np.linalg.norm(ties.offsets[:, 0], axis=1) < CLOSE * np.ptp(solid[:, 1])
         ties.arms[own & (ties.arms > 0.3)] = 1
+    ties.arms[made] = 1
     out = []
     changes = []
-    chosen = np.flatnonzero(ties.arms > 0)
+    # The new hands are in place already.
+    chosen = np.flatnonzero((ties.arms > 0) & ~made)
     index = torch.from_numpy(chosen)
     share = torch.from_numpy(ties.arms[chosen, None])
     for t, frame in enumerate(frames):
@@ -228,6 +251,11 @@ def follow_arms(
         mixed = (1 - part) * before + part * spun
         quaternions[where] = torch.nn.functional.normalize(mixed, dim=1).to(kind)
         out.append(replace(frame, positions=places, rotations=quaternions))
+    unseen = [one.hand for one in painted or [] if not one.frames]
+    arms = _arms(skin[asset_frame], body, links, ties, hands, centers)
+    for arm, limb in zip(arms, limbs, strict=True):
+        own = [hand for hand in fresh if hand.weights[limb].any()]
+        arm.hidden = any(hand is other for hand in own for other in unseen)
     height = np.ptp(positions[asset_frame], axis=0).max()
     logger.info(
         "Arms moved as those of the body: by "
@@ -238,7 +266,7 @@ def follow_arms(
         out,
         new_positions.astype(positions.dtype),
         new_rotations.astype(rotations.dtype),
-        _arms(skin[asset_frame], body, links, ties, hands, centers),
+        arms,
     )
 
 

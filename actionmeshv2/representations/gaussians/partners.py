@@ -402,6 +402,7 @@ def _in_motion(person: Person, arm: int, frames: np.ndarray, unit: float) -> Han
         np.array(cuffs),
         rests,
         [person.masks[t] for t in frames],
+        limb.hidden,
     )
 
 

@@ -40,6 +40,7 @@ from actionmeshv2.representations.gaussians.gaussians import (
     save_ply,
 )
 from actionmeshv2.representations.gaussians.matching import match_camera, match_object
+from actionmeshv2.representations.gaussians.painted import paint_hands
 from actionmeshv2.representations.gaussians.partners import (
     Contact,
     join_hands,
@@ -223,6 +224,7 @@ def animate_scene(
     body: BodyMotion | None = None,
     tilt: float | None = None,
     partner: Partner | None = None,
+    new_hands: bool = True,
 ) -> Scene:
     """Animate an asset, and rigid objects or another person beside it, to follow a video
     of all of them.
@@ -246,6 +248,9 @@ def animate_scene(
             as far as the body tells that its shape is wrong. None: the camera is where
             the asset looks right.
         partner: Someone who moves beside the main asset, a person too.
+        new_hands: Give people the hands of the model of the body, painted from the video
+            (``painted``), if this tells the bones of the fingers. Those of an asset that
+            hold something stay.
     """
     if partner is not None and objects:
         raise ValueError("a scene has rigid objects or a second person, not both yet")
@@ -253,7 +258,7 @@ def animate_scene(
         if not item.masks[0].any():
             raise ValueError(f"{item.name} is not seen in the first frame")
     device = amv2.device
-    video = _Video(frames, fov, motion, follow)
+    video = _Video(frames, fov, motion, follow, new_hands)
     others = [_any([item.masks[t] for item in objects]) for t in range(len(frames))]
     if partner is not None:
         others = partner.masks
@@ -337,6 +342,7 @@ class _Video:
     fov: float
     motion: CameraMotion | None
     follow: bool
+    new_hands: bool
 
 
 def _animated(
@@ -372,6 +378,11 @@ def _animated(
         _carry(animation, cameras.as_if_still(asset_frame), asset_frame)
     arms: list[Arm] = []
     if body is not None:
+        painted = []
+        if video.new_hands and not (body.bones is None or body.parents is None):
+            pictures = [np.asarray(frame.convert("RGB")) for frame in frames]
+            found = paint_hands(body, pictures, masks, others)
+            painted = [hand for hand in found if hand is not None and hand.known]
         animation.frames, animation.node_positions, animation.node_rotations, arms = (
             follow_arms(
                 animation.frames,
@@ -380,6 +391,7 @@ def _animated(
                 body,
                 cameras,
                 asset_frame,
+                painted,
             )
         )
     if video.follow:

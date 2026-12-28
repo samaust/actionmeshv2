@@ -129,6 +129,13 @@ def _parser() -> argparse.ArgumentParser:
         "behind, where they meet in the video",
     )
 
+    video.add_argument(
+        "--keep_hands",
+        action="store_true",
+        help="Keep the hands of the splats, instead of new ones made from --body and "
+        "painted from the video",
+    )
+
     models = parser.add_argument_group("models")
     models.add_argument(
         "--weights",
@@ -275,6 +282,7 @@ def main() -> None:
         body,
         args.camera_tilt,
         partner,
+        not args.keep_hands,
     )
     scene.save(args.output)
     logger.info(f"Saved to {os.path.abspath(args.output)}")

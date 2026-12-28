@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 
 import numpy as np
+from actionmeshv2.representations.gaussians.swapping import outward_of
 from scipy.ndimage import distance_transform_edt, map_coordinates
 from scipy.spatial import cKDTree
 
@@ -22,8 +23,8 @@ from actionmeshv2.representations.gaussians.hands import Hand, _joints, find_han
 
 logger = logging.getLogger("actionmeshv2")
 
-POINTS, FOREARM = 9000, 1500  # on the skin of a hand, and of the forearm next to it
-CUFF = 0.12  # length of this forearm, in meters for a person of 1.7 m, as all below
+POINTS, FOREARM = 9000, 9000  # on the skin of a hand, and of the forearm next to it
+CUFF = 0.2  # length of this forearm, in meters for a person of 1.7 m, as all below
 # To lay a hand on the outline: points of each, steps, how far to look, as shares of the
 # size of the hand, and how far off the model may be: pixels as a share too, angles, size
 SOME, STEPS = 500, 12
@@ -48,6 +49,7 @@ SKIN, MOST = np.array([0.04, 0.05, 0.25]), 2.5
 LESS, MORE = np.array([-0.08, -0.1, -1.0]), np.array([0.35, 0.1, 1.0])
 REDDER, GLOVES = 0.06, 0.2  # than green, and share of a hand that is, without gloves
 MATCH = 0.6  # share of a hand that has these colors in a picture, at least
+FEW, HIDDEN, HOLDS = 0.03, 0.3, 0.5  # shares: see ``PaintedHand.known``
 SEEN = 0.05  # of the best weight, to be seen at all
 SMOOTH = 15  # times that the colors of unseen points are spread
 # How far the colors of unseen points come from, and what it costs, in meters, to take them
@@ -57,28 +59,54 @@ SPREAD, OF_ARM, OF_OTHER, OF_SIDE = 0.006, 0.03, 0.05, 0.12
 
 @dataclass
 class PaintedHand:
-    """The skin of a hand of the body, in color.
+    """The skin of a hand of the body, and of the forearm next to it, in color.
 
     Attributes:
         hand: Its bones.
+        count: How many points are of the hand: the first ones.
         corners, parts: (N, 3) and (N, 3) the vertices around each point, and their shares.
         colors: (N, 3) between 0 and 1.
         seen: (N,) booleans: which ones a picture shows.
         palm: (N,) from 1, on the side of the palm, to -1, on the back.
         frames: The pictures that it is painted from.
+        behind: Share of it that is behind something else, in most pictures.
+        holds: Share of the pictures that show it next to what it holds, not alone.
+        total: How many pictures there are.
     """
 
     hand: Hand
+    count: int
     corners: np.ndarray
     parts: np.ndarray
     colors: np.ndarray
     seen: np.ndarray
     palm: np.ndarray
     frames: list[int]
+    behind: float
+    holds: float
+    total: int
 
-    def at(self, skin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """(N, 3) and (N, 3) the points and the way out, for the (V, 3) skin of a frame."""
-        return _points(skin, self.corners, self.parts)
+    @property
+    def known(self) -> bool:
+        """Whether it is better than nothing, or than that of a splat: not if no picture
+        shows it, unless something is in front of it. It may be in a pocket. And what it
+        holds is in the splat, but not here."""
+        if self.holds > HOLDS:
+            return False
+        return len(self.frames) >= FEW * self.total or self.behind > HIDDEN
+
+    def at(
+        self, skin: np.ndarray, some: np.ndarray | slice = slice(None)
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """(N, 3) and (N, 3) the points, or some of them, and the way out of the (V, 3) skin
+        of a frame."""
+        return _points(skin, self.corners[some], self.parts[some])
+
+    def area(self, skin: np.ndarray) -> float:
+        """That of the skin of the hand."""
+        corners = np.unique(self.corners[: self.count], axis=0)
+        a, b, c = (skin[corners[:, i]] for i in range(3))
+        return float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum() / 2)
 
 
 @dataclass
@@ -92,7 +120,10 @@ class _Patch:
 
 
 def paint_hands(
-    body: BodyMotion, pictures: list[np.ndarray], masks: list[np.ndarray]
+    body: BodyMotion,
+    pictures: list[np.ndarray],
+    masks: list[np.ndarray],
+    others: list[np.ndarray] | None = None,
 ) -> list[PaintedHand | None]:
     """The hands of a body, painted. None for one that no picture shows.
 
@@ -100,6 +131,7 @@ def paint_hands(
         body: With ``bones`` and ``parents``.
         pictures: (T,) (H, W, 3) between 0 and 255.
         masks: (T,) (H, W) booleans, the person in each.
+        others: (T,) (H, W) booleans, what may hide the person.
     """
     if body.bones is None or body.parents is None:
         raise ValueError("the model of the body does not tell its bones")
@@ -131,29 +163,45 @@ def paint_hands(
     for k, (hand, (patch, colors, weights, frames)) in enumerate(
         zip(hands, told, strict=True)
     ):
-        others = [j for j in range(len(hands)) if j != k]
-        filled = _fill(k, others, told, laid)
+        filled = _fill(k, [j for j in range(len(hands)) if j != k], told, laid)
         if filled is None:
             out.append(None)
             continue
-        n = patch.count
-        seen = weights[:n] > 0
+        seen = weights > 0
         out.append(
             PaintedHand(
                 hand,
-                patch.corners[:n],
-                patch.parts[:n],
+                patch.count,
+                patch.corners,
+                patch.parts,
                 filled,
                 seen,
-                laid[k][1][:n],
+                laid[k][1],
                 frames,
+                _behind(pixels[:, hand.weights.sum(axis=1) > 0.5], others),
+                looks[k].holds,
+                len(pictures),
             )
         )
         logger.info(
             f"A hand is painted from {len(frames)} pictures, which show "
-            f"{100 * seen.mean():.0f}% of it"
+            f"{100 * seen[: patch.count].mean():.0f}% of it"
         )
     return out
+
+
+def _behind(pixels: np.ndarray, others: list[np.ndarray] | None) -> float:
+    """The share of (T, N, 2) pixels that something else covers, in most pictures."""
+    if others is None:
+        return 0.0
+    shares = []
+    for own, other in zip(pixels, others, strict=True):
+        height, width = other.shape
+        cells = np.round(own).astype(int)
+        fine = ((cells >= 0) & (cells < [width, height])).all(axis=1)
+        cells = cells.clip(0, [width - 1, height - 1])
+        shares.append((other[cells[:, 1], cells[:, 0]] & fine).mean())
+    return float(np.median(shares))
 
 
 def _patch(body: BodyMotion, hand: Hand, unit: float) -> _Patch:
@@ -194,13 +242,6 @@ def _points(
     return np.einsum("nc,nci->ni", parts, skin[corners]), ways
 
 
-def _outward(body: BodyMotion) -> float:
-    """1 if the triangles of the body are turned outside, -1 if inside."""
-    skin = body.vertices[0] - body.vertices[0].mean(axis=0)
-    a, b, c = (skin[body.faces[:, i]] for i in range(3))
-    return float(np.sign((a * np.cross(b, c)).sum()))
-
-
 @dataclass
 class _Skin:
     """The tone of the skin of someone: (3,) the usual one and how much it changes, see
@@ -221,6 +262,7 @@ class _Look:
         colors: (F, N, 3) between 0 and 1.
         weights: (F, N) how well each point is seen.
         deep: (F, N) how far inside the outline it is, 1 where it does not matter anymore.
+        holds: See ``PaintedHand``.
     """
 
     patch: _Patch
@@ -229,6 +271,7 @@ class _Look:
     colors: np.ndarray
     weights: np.ndarray
     deep: np.ndarray
+    holds: float
 
     def skin(self) -> _Skin | None:
         """The tone of the hand, if it is seen alone."""
@@ -290,14 +333,14 @@ def _look(
 ) -> _Look:
     """What each picture shows of a hand."""
     count = len(pictures)
-    outward = _outward(body)
+    outward = outward_of(body.vertices[0], body.faces)
     whole = hand.weights.sum(axis=1)
     middles = np.stack([p[whole > 0.5].mean(axis=0) for p in pixels])
     speeds = np.zeros(count)
     if count > 1:
         steps = np.linalg.norm(np.diff(middles, axis=0), axis=1)
         speeds = np.minimum(np.r_[steps[:1], steps], np.r_[steps, steps[-1:]])
-    found = []
+    found, full = [], []
     for t in range(count):
         height, width = masks[t].shape
         own = pixels[t][whole > 0.5]
@@ -306,7 +349,8 @@ def _look(
         laid = _lay(body, hand, pixels[t], masks[t], size) if inside >= 0.5 else None
         if laid is None:
             continue
-        flat, trust, clear = laid
+        flat, trust, clear, holds = laid
+        full.append(holds)
         skin = body.vertices[t]
         places, ways = _points(skin, patch.corners, patch.parts)
         spots = np.einsum("nc,nci->ni", patch.parts, flat[patch.corners])
@@ -341,8 +385,13 @@ def _look(
             np.zeros(0, bool),
             np.zeros((0, n, 3)),
             *np.zeros((2, 0, n)),
+            0.0,
         )
-    return _Look(patch, *(np.stack(x) for x in zip(*found, strict=True)))
+    alone = np.array([clear for _, clear, *_ in found])
+    holding = np.sum(full) / max(np.sum(full) + alone.sum(), 1)
+    return _Look(
+        patch, *(np.stack(x) for x in zip(*found, strict=True)), float(holding)
+    )
 
 
 def _tone(colors: np.ndarray) -> np.ndarray:
@@ -377,10 +426,10 @@ def _in_front(
 
 def _lay(
     body: BodyMotion, hand: Hand, pixels: np.ndarray, mask: np.ndarray, size: float
-) -> tuple[np.ndarray, float, bool] | None:
+) -> tuple[np.ndarray, float, bool, bool] | None:
     """(V, 2) the pixels of the body, the hand moved onto the outline of the person, how
-    much to trust it, and whether nothing of the person is behind it, without which it stays
-    where it was. None if it is not on the person.
+    much to trust it, whether nothing of the person is behind it, without which it stays
+    where it was, and whether it holds something. None if it is not on the person.
 
     The hand moves, turns and grows in the picture, and each finger turns at its joints.
     """
@@ -410,7 +459,7 @@ def _lay(
 
     if over.mean() > CLEAR or len(around) < 20:
         share = on(pixels[own])
-        return (pixels, 0.1 * share, False) if share > LAID else None
+        return (pixels, 0.1 * share, False, False) if share > LAID else None
     if len(around) > SOME:
         around = around[rng.choice(len(around), SOME, replace=False)]
     some = rng.choice(own, SOME, replace=len(own) < SOME)
@@ -488,8 +537,8 @@ def _lay(
         return None
     away = cKDTree(out[near]).query(around)[0]
     if (away < 2 * NEAR * size).mean() < ALONE:  # it holds something
-        return pixels, 0.1 * share, False
-    return out, share**2, True
+        return pixels, 0.1 * share, False, True
+    return out, share**2, True, False
 
 
 def _middle(pixels: np.ndarray, hand: Hand, k: int) -> np.ndarray:
@@ -513,7 +562,7 @@ def _flat(
     is the most open: along the fingers, across, and out of the back of it; and (N,) how
     much each looks to the side of the palm, from -1 to 1. The left hand is as in a mirror.
     """
-    outward = _outward(body)
+    outward = outward_of(body.vertices[0], body.faces)
     tips = [f[-1] for f in hand.fingers]
     joints = np.stack([_joints(x, hand) for x in body.vertices])
     open_ = np.linalg.norm(joints[:, tips] - joints[:, :1], axis=2).sum(axis=1)
@@ -582,8 +631,8 @@ def _fill(
         sources.append((where, looks, tint * gain, told[j][2][found], OF_OTHER))
     if not sources:
         return None
-    out = colors[:n].clip(0, 1)
-    lacks = np.flatnonzero(~seen[:n])
+    out = colors.clip(0, 1)
+    lacks = np.flatnonzero(~seen)
     if len(lacks) == 0:
         return out
     total, sums = np.zeros(len(lacks)), np.zeros((len(lacks), 3))
@@ -606,7 +655,7 @@ def _fill(
         sums += np.einsum("nk,nki->ni", share, tint)
     out[lacks] = (sums / np.maximum(total, 1e-12)[:, None]).clip(0, 1)
     # No seams: each as those around it, on the same side.
-    spread = np.column_stack([places[:n], 0.02 * side[:n]])
+    spread = np.column_stack([places, 0.02 * side])
     near = cKDTree(spread).query(spread[lacks], k=12)[1]
     for _ in range(SMOOTH):
         out[lacks] = out[near].mean(axis=1)

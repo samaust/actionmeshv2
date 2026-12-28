@@ -49,6 +49,7 @@ class HandMotion:
         cuff: (T, C, 3) points of the forearm next to it, which go with it.
         rest: (T,) (R, 3) some points of the rest of the person.
         masks: (T,) (H, W) booleans, where the pictures show the person.
+        hidden: Whether no picture shows it: something is always in front of it.
     """
 
     points: np.ndarray
@@ -56,6 +57,7 @@ class HandMotion:
     cuff: np.ndarray
     rest: list[np.ndarray]
     masks: list[np.ndarray]
+    hidden: bool = False
 
     def __post_init__(self):
         self.middles = self.points.mean(axis=1)
@@ -385,7 +387,22 @@ class _Fit:
         to = closest[:, at[which, 1], at[which, 0]].T + shown.low + 0.5
         shares = np.full(len(which), 1 / len(pixels))
         softs = np.full(len(which), soft)
-        if shown.own.any():
+        if self.hands[i].hidden:
+            # Where the picture shows the person, it is not this hand, only the arm.
+            under = shown.hiding | (shown.other & hidden)
+            spots = at[: len(self.hands[i].points[t][:LOOKED])]
+            if under.any():
+                out = np.flatnonzero(~under[spots[:, 1], spots[:, 0]])
+                closest = distance_transform_edt(
+                    ~under, return_distances=False, return_indices=True
+                )[::-1]
+                there = closest[:, spots[out, 1], spots[out, 0]].T + shown.low + 0.5
+                kept = which >= len(spots)
+                which = np.concatenate([which[kept], out])
+                to = np.concatenate([to[kept], there])
+                shares = np.full(len(which), 1 / len(pixels))
+                softs = np.full(len(which), FAR * self.unit)
+        elif shown.own.any():
             # The other hand may hide some of it, but better not more than it has to.
             behind = np.flatnonzero((taken & ~shown.own)[at[:, 1], at[:, 0]])
             closest = distance_transform_edt(
@@ -395,7 +412,7 @@ class _Fit:
             which, to = np.concatenate([which, behind]), np.concatenate([to, out])
             shares = np.concatenate([shares, np.full(len(behind), SHY / len(pixels))])
             softs = np.concatenate([softs, np.full(len(behind), FAR * self.unit)])
-        if len(shown.targets) >= FEWEST:
+        if len(shown.targets) >= FEWEST and not self.hands[i].hidden:
             near = cKDTree(pixels).query(shown.targets)[1]
             which = np.concatenate([which, near])
             to = np.concatenate([to, shown.targets])

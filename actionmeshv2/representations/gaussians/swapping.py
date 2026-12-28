@@ -1,0 +1,359 @@
+"""New hands in the place of those of an asset.
+
+They are those of the model of the body, painted from the video (``painted``). They move as
+its skin does, thus nothing has to tell which Gaussian goes with which finger.
+"""
+
+import logging
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+from actionmeshv2.representations.gaussians.gaussians import Gaussians
+from actionmeshv2.representations.gaussians.hands import _fit, _joints, Hand
+from scipy.spatial import cKDTree
+
+if TYPE_CHECKING:
+    from actionmeshv2.representations.gaussians.painted import PaintedHand
+
+logger = logging.getLogger("actionmeshv2")
+
+SH_C0 = 0.28209479177387814
+SOLID = 0.5  # opacity of the Gaussians that show where the asset is
+# In meters for a person of 1.7 m: which part of the forearm tells where it is, from the end
+# on; how much of it may be missing; how far from the body the arm may be; how far a ring of
+# skin may be from it; and how thick it is at most, with a sleeve
+RING, LONGEST, ASTRAY = (0.005, 0.045), 0.16, 0.12
+LOST, THICK, SIDES = 0.02, 0.06, 12
+FURTHER = 0.05  # how far along the arm a wrist may be from that of the body, at most
+# An old hand: what is this close to that of the body, and what hangs on it by such steps
+LEFT, APART, FARTHEST = 0.03, 0.012, 0.15
+# How far from the end the new hand is made as thick as the arm, and of its color; the share
+# of its size that this may change; and how many Gaussians tell
+JOINED, THIN, TOLD = 0.045, 0.5, 40
+STEPS = 15  # to put it around the arm
+ROUND, FLAT, OPAQUE = (
+    1.0,
+    0.25,
+    0.97,
+)  # the new Gaussians: size, for their number, and shape
+
+
+@dataclass
+class _End:
+    """Where the arm of an asset ends, and a new hand starts.
+
+    Attributes:
+        old: (M,) the Gaussians past it.
+        points: (K,) which points of the painted hand go there.
+        place, along: (3,) and (3,) the end, and the way of the arm there.
+        carried: (V,) how much each point of the skin moves by the shift.
+        shift: (3,) how to move the body for its arm to be that of the asset there, across
+            it, in the frame that shows the pose of the asset.
+        forearm: (V,) booleans: what tells how this shift turns.
+    """
+
+    old: np.ndarray
+    points: np.ndarray
+    place: np.ndarray
+    along: np.ndarray
+    carried: np.ndarray
+    shift: np.ndarray
+    forearm: np.ndarray
+
+
+def swap_hands(
+    frames: list[Gaussians],
+    skin: np.ndarray,
+    faces: np.ndarray,
+    painted: "list[PaintedHand]",
+    asset_frame: int,
+) -> tuple[list[Gaussians], np.ndarray, np.ndarray, list[Hand]]:
+    """The same frames with painted hands in the place of those of the asset, or at the end
+    of an arm that has none; the skin, its hands moved to be there; (N,) booleans, which
+    Gaussians are the new ones; and the hands that are new. The new Gaussians take the places
+    of the old ones in the lists, and the others that they need come last.
+
+    Args:
+        frames: (T,) the same Gaussians at every frame.
+        skin, faces: (T, V, 3) and (F, 3) the body, in place at every frame.
+        painted: See ``paint_hands``.
+        asset_frame: The frame that shows the pose of the asset.
+    """
+    posed = frames[asset_frame]
+    centers = posed.positions.double().cpu().numpy()
+    solid = (posed.opacities > SOLID).cpu().numpy()
+    unit = np.ptp(centers[solid, 1]) / 1.7
+    skin, new = skin.copy(), np.zeros(len(centers), bool)
+    sets, hands = [], []
+    for one in painted:
+        end = _end_of(skin[asset_frame], faces, one, centers, solid, unit)
+        if end is None:
+            logger.info("The asset does not have an arm: it gets no new hand")
+            continue
+        hands.append(one.hand)
+        rest = skin[asset_frame][end.forearm].copy()
+        turns = [_turned(rest, vertices[end.forearm]) for vertices in skin]
+        for vertices, turn in zip(skin, turns, strict=True):
+            vertices += end.carried[:, None] * (turn @ end.shift)
+        places = one.at(skin[asset_frame])[0][end.points]
+        order = _slots(centers[end.old], places)
+        count = len(new)
+        index = np.r_[
+            end.old, np.arange(count, count + max(len(order) - len(end.old), 0))
+        ]
+        new = np.r_[new, np.zeros(len(index) - len(end.old), bool)]
+        new[index] = True
+        size = ROUND * np.sqrt(one.area(skin[asset_frame]) / one.count)
+        kept = np.setdiff1d(np.flatnonzero(solid), end.old)
+        change, colors = _joined(posed, kept, places, one.colors[end.points], end, unit)
+        sets.append(
+            (one, index, end.points[order], change[order], colors[order], size, turns)
+        )
+        logger.info(
+            f"A new hand of {len(index)} Gaussians, for {len(end.old)} of the asset, "
+            f"{1000 * np.linalg.norm(end.shift) / unit:.0f} mm from that of the body"
+        )
+    if not sets:
+        return frames, skin, new, hands
+    outward = outward_of(skin[asset_frame], faces)
+    out = []
+    for t, frame in enumerate(frames):
+        frame = _longer(frame, len(new))
+        for one, index, points, change, colors, size, turns in sets:
+            places, ways = one.at(skin[t], points)
+            places += change @ turns[t].T
+            _put(frame, index, places, outward * ways, colors, size)
+        out.append(frame)
+    return out, skin, new, hands
+
+
+def _turned(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """(3, 3) the turn that takes (N, 3) points to others, about."""
+    u, _, vt = np.linalg.svd((b - b.mean(axis=0)).T @ (a - a.mean(axis=0)))
+    u[:, 2] *= np.linalg.det(u @ vt)
+    return u @ vt
+
+
+def _end_of(
+    rest: np.ndarray,
+    faces: np.ndarray,
+    one: "PaintedHand",
+    centers: np.ndarray,
+    solid: np.ndarray,
+    unit: float,
+) -> _End | None:
+    """The end of the arm of the asset: at the wrist, or before if the rest is missing. None
+    if it does not have this arm."""
+    whole = one.hand.weights.sum(axis=1)
+    joints = _joints(rest, one.hand)
+    own = np.zeros(len(rest), bool)
+    own[np.unique(one.corners)] = True
+    forearm = own & (whole <= 0.5)
+    if not forearm.any():
+        return None
+    along = joints[0] - rest[forearm].mean(axis=0)
+    along /= np.linalg.norm(along)
+    before = (joints[0] - rest) @ along  # how far before the wrist
+    # What is next to this arm, not to the rest of the body.
+    points = centers[solid]
+    away = cKDTree(rest[own]).query(points)[0]
+    others = cKDTree(rest[~own]).query(points)[0]
+    points = points[(away < ASTRAY * unit) & (away < others + 0.02 * unit)]
+    for cut in np.arange(0, LONGEST, 0.02) * unit:
+        ring = forearm & (before > cut + RING[0] * unit)
+        ring &= before < cut + RING[1] * unit
+        found = _tube(rest[ring], along, points, unit) if ring.sum() > 10 else None
+        if found is not None:
+            break
+    else:
+        return None
+    shift = found
+    fit = _fit(rest, faces, one.hand, centers[solid], unit)
+    if fit is not None and cut == 0:
+        # The wrist of the asset is farther along the arm, or less.
+        far = (fit.places[0] - joints[0]) @ along / unit
+        shift = shift + np.clip(far, -FURTHER, FURTHER) * unit * along
+    place = joints[0] - cut * along + shift
+    past = np.maximum(whole, own * np.clip(1 - (before - cut) / (0.01 * unit), 0, 1))
+    # The hand of the asset may be some centimeters off that of the body, or of another
+    # shape: what is next to either of them, and all that hangs on it.
+    skins = [rest + past[:, None] * shift]
+    if fit is not None:
+        skins.append(rest + fit.change(rest, rest, 1.0))
+    old, may = np.zeros((2, len(centers)), bool)
+    ahead = (centers - place) @ along > 0
+    knuckles = joints[[finger[0] for finger in one.hand.fingers]].mean(axis=0)
+    ahead &= ((centers - place) @ (knuckles - joints[0]) > 0) | (cut > 0)
+    for x in skins:
+        away, nearest = cKDTree(x).query(centers)
+        with_it = (past[nearest] > 0.5) & ahead
+        old |= with_it & (away < LEFT * unit)
+        may |= with_it & (away < FARTHEST * unit)
+    while old.any() and (may & ~old).any():
+        more = np.flatnonzero(may & ~old)
+        more = more[cKDTree(centers[old]).query(centers[more])[0] < APART * unit]
+        if len(more) == 0:
+            break
+        old[more] = True
+    there = np.einsum("nc,nc->n", one.parts, before[one.corners]) < cut
+    there[: one.count] = True
+    return _End(
+        np.flatnonzero(old), np.flatnonzero(there), place, along, past, shift, forearm
+    )
+
+
+def _tube(
+    ring: np.ndarray, along: np.ndarray, points: np.ndarray, unit: float
+) -> np.ndarray | None:
+    """(3,) how to move a ring of the skin of a forearm, across it, to be around that of an
+    asset. None if this has no arm there.
+
+    Args:
+        ring: (R, 3) the skin.
+        along: (3,) the way of the arm.
+        points: (N, 3) the asset.
+    """
+    middle = ring.mean(axis=0)
+    beside = abs((points - middle) @ along)
+    points = points[beside < 1.5 * abs((ring - middle) @ along).max()]
+    if len(points) < SIDES:
+        return None
+    tree = cKDTree(points)
+    a = np.linalg.svd(along[None])[2][1:]  # (2, 3) across the arm
+    best, least = None, np.inf
+    for shift in (np.zeros(3), points.mean(axis=0) - middle):
+        shift = shift - (shift @ along) * along
+        for _ in range(STEPS):
+            away, index = tree.query(ring + shift)
+            trust = 1 / (1 + (away / (0.01 * unit)) ** 2)
+            change = trust @ (points[index] - ring - shift) / trust.sum()
+            shift = shift + change - (change @ along) * along
+        off = np.median(tree.query(ring + shift)[0])
+        # All around it, or it is only beside something.
+        around = (points - middle - shift) @ a.T
+        around = around[np.linalg.norm(around, axis=1) < THICK * unit]
+        parts = np.arctan2(*around.T) / (2 * np.pi) * SIDES
+        full = np.bincount(np.floor(parts).astype(int) % SIDES, minlength=SIDES)
+        cost = off + 0.1 * np.linalg.norm(shift)
+        few = np.clip(len(around) // (8 * SIDES), 1, 3)
+        if off < LOST * unit and (full >= few).sum() >= SIDES - 1 and cost < least:
+            best, least = shift, cost
+    return best
+
+
+def _joined(
+    posed: Gaussians,
+    kept: np.ndarray,
+    places: np.ndarray,
+    colors: np.ndarray,
+    end: _End,
+    unit: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(N, 3) how to move the points of a new hand for its start to be as thick as the end of
+    the arm of the asset, and (N, 3) their colors, those of this end next to it.
+
+    Args:
+        kept: Which Gaussians of the asset show where the rest of it is.
+        places, colors: (N, 3) and (N, 3) the points.
+        end: Where they start.
+    """
+    change, colors = np.zeros_like(places), colors.copy()
+    along, start = end.along, end.place
+    centers = posed.positions.double().cpu().numpy()[kept]
+    far = (centers - start) @ along
+    beside = np.linalg.norm(centers - start - far[:, None] * along, axis=1)
+    last = (far > -JOINED * unit) & (far < 0.2 * JOINED * unit)
+    last &= beside < THICK * unit
+    if last.sum() < TOLD:
+        return change, colors
+    away = (places - start) @ along
+    share = np.clip(1 - away / (JOINED * unit), 0, 1)
+    share = share * share * (3 - 2 * share)
+    near = np.flatnonzero(share > 0)
+    across = places[near] - start - away[near, None] * along
+    around = centers[last] - start - far[last, None] * along
+    wide = np.linalg.norm(across, axis=1)
+    # On the same side of the arm.
+    sides = around / np.maximum(np.linalg.norm(around, axis=1, keepdims=True), 1e-9)
+    index = cKDTree(sides).query(across / np.maximum(wide, 1e-9)[:, None], k=TOLD)[1]
+    thick = np.quantile(np.linalg.norm(around, axis=1)[index], 0.7, axis=1)
+    ratio = np.clip(thick / np.maximum(wide, 1e-9), THIN, 1 / THIN)
+    # Most of it is not at the edge: as thick as the end only there.
+    change[near] = (share[near] * (ratio - 1))[:, None] * across
+    tints = posed.colors[:, 0].double().cpu().numpy()[kept][last] * SH_C0 + 0.5
+    tint = np.median(tints[index], axis=1).clip(0, 1)
+    colors[near] += share[near, None] * (tint - colors[near])
+    return change, colors
+
+
+def _slots(old: np.ndarray, places: np.ndarray) -> np.ndarray:
+    """(K,) which new point takes the place of each of the (M, 3) old Gaussians, then those
+    that take none: K is at least M, and all points are there. Each is close to where the old
+    one was: the nodes that these carry stay on the same finger."""
+    if len(old) == 0:
+        return np.arange(len(places))
+    points = np.full(len(old), -1)
+    left = np.arange(len(places))
+    free = np.arange(len(old))
+    while len(left) and len(free):
+        # Each takes the closest point; where several want the same, one gets it.
+        away, nearest = cKDTree(places[left]).query(old[free])
+        order = np.argsort(away)
+        taken, first = np.unique(nearest[order], return_index=True)
+        points[free[order[first]]] = left[taken]
+        left = np.delete(left, taken)
+        free = np.flatnonzero(points < 0)
+    if len(free):
+        points[free] = cKDTree(places).query(old[free])[1]
+    return np.r_[points, left]
+
+
+def _longer(frame: Gaussians, count: int) -> Gaussians:
+    """A copy of a frame, with room for ``count`` Gaussians."""
+    more = count - len(frame.positions)
+
+    def grown(x: torch.Tensor) -> torch.Tensor:
+        return torch.cat([x, x.new_zeros((more, *x.shape[1:]))])
+
+    return Gaussians(
+        *(
+            grown(getattr(frame, name))
+            for name in ("positions", "rotations", "scales", "opacities", "colors")
+        )
+    )
+
+
+def _put(
+    frame: Gaussians,
+    index: np.ndarray,
+    places: np.ndarray,
+    ways: np.ndarray,
+    colors: np.ndarray,
+    size: float,
+) -> None:
+    """Flat Gaussians on a skin, in place."""
+    where = torch.from_numpy(index).to(frame.positions.device)
+    # From the z axis to the way out.
+    turns = np.column_stack([1 + ways[:, 2], -ways[:, 1], ways[:, 0], 0 * ways[:, 0]])
+    turns[turns[:, 0] < 1e-6] = [0, 1, 0, 0]
+    turns /= np.linalg.norm(turns, axis=1, keepdims=True)
+    tints = np.zeros((len(index), *frame.colors.shape[1:]))
+    tints[:, 0] = (colors - 0.5) / SH_C0
+    values = {
+        "positions": places - 0.5 * FLAT * size * ways,
+        "rotations": turns,
+        "scales": np.tile([size, size, FLAT * size], (len(index), 1)),
+        "opacities": np.full(len(index), OPAQUE),
+        "colors": tints,
+    }
+    for name, value in values.items():
+        x = getattr(frame, name)
+        x[where] = torch.from_numpy(value).to(x)
+
+
+def outward_of(skin: np.ndarray, faces: np.ndarray) -> float:
+    """1 if the triangles of a (V, 3) body are turned outside, -1 if inside."""
+    a, b, c = (skin[faces[:, i]] - skin.mean(axis=0) for i in range(3))
+    return float(np.sign((a * np.cross(b, c)).sum()))
