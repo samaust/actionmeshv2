@@ -177,8 +177,15 @@ orientation, place and size.
   is that of the model of the body, the colors are those of the pictures that show each part of them best. What no picture
   shows is painted as what is next to it on the same side, the palm or the back, on this hand, the forearm or the other
   hand. They start at the wrist, or where the arm of the splat ends, up to 16 cm before it, also if this arm is open at the
-  back. A hand of the splat stays if it holds something, or if no picture shows the hand and nothing is in front of it (it may be in a pocket). An arm that the
-  splat does not have gets none. Rings and nails get blurred. `--keep_hands` keeps all those of the splat.
+  back. A hand of the splat stays if it holds something, or if no picture shows the hand and nothing is in front of it (it
+  may be in a pocket). An arm that the splat does not have gets none. Rings and nails get blurred. `--keep_hands` keeps all those of the splat.
+- **Closed hands.** SAM 3D Body looks closely at a hand only if it takes 64 pixels in the picture or more, and a few checks
+  agree. Otherwise it only guesses: half open, whatever the video shows. So give it large pictures (enlarge them, the numbers
+  below are with 3840 pixels wide ones), and tell in the file which hands it looked at: `sure` (T, J) booleans, by bone
+  (`hand_valid_mask` in its code, for all the bones of the left hand, then of the right one). The other hands are posed as in
+  the sure frames around, without jumps. Without `sure`, all frames are as good.
+- **A hand out of a sleeve** is found by its color in the pictures, as the outline of the person does not tell where it is in
+  front of the clothes: to paint it, and to place it when it touches another one.
 - **No trembling.** A model of the body sees one picture at a time, and is a bit wrong in another way in each; so is the
   correction of the motion with the video. The arms are replaced by the motion with the least jerk that stays close to
   what was told, more where they are slow, less where they are really fast, as when two hands clap. The corrections,
@@ -386,13 +393,15 @@ Experimental: tested on four renders and on three real clips.
   a man in front of an orange wall gets an orange back. Shrink the mask by 4 pixels (at 1080p) and blur it a little
   before the splat is made; this is much better, but some of it may stay.
 - **The model of the body** may take the hand of the other person for that of the one it looks at. If they put their
-  hands flat on each other, paint the other person gray before it looks: hands that jump by more than 15 degrees from
-  a frame to the next went from 55 to 29 in the high-five below. When one hand holds the other, this is worse (2 to 85
-  in the tango). Hands that turn away and back within a few frames are left out by themselves.
+  hands flat on each other, or one holds the other, paint the other person gray before it looks, and keep what it is more
+  often sure of (see `sure` above): from 20-40% of the frames to 50-70% in the tango below, the same in the handshake.
+  Hands that turn away and back within a few frames are left out by themselves.
 - **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
   touch to a single camera, and are joined. This option keeps them apart.
-- Not both `--partner` and `--object` yet. Fingers do not close on the other hand, may go into its forearm a bit, and nothing keeps bodies
-  from entering each other.
+- **Fingers close** on the other hand until they touch it, if they are bent already, by 40 degrees or more: flat hands stay
+  flat. The thumb stays as the model of the body tells.
+- Not both `--partner` and `--object` yet. Fingers may go into the forearm of the other person a bit, and nothing keeps
+  bodies from entering each other.
 
 On four rendered scenes (two avatars moved by paired recordings of the
 [CMU motion capture database](http://mocap.cs.cmu.edu/), their hands then brought into contact, 46 to 72 frames
