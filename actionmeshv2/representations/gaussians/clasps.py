@@ -37,6 +37,8 @@ CELL, FEWEST = 0.008, 6  # to compare which one is in front; cells that tell it
 # the cells that show the wrong one, of a place far from the one told, and of a jump
 INSIDE, LAID, ENOUGH, FRONT, RATHER, STEADY = 10.0, 1.0, 0.1, 2.0, 0.05, 0.05
 APART = 2.0  # of a gap
+# In meters: how far from the middle of the hand that holds it a hidden one may be
+GRIP = 0.01
 SHY = 2.0  # weight of what hides behind the other hand, against what shows in a wrong place
 
 
@@ -50,6 +52,7 @@ class HandMotion:
         rest: (T,) (R, 3) some points of the rest of the person.
         masks: (T,) (H, W) booleans, where the pictures show the person.
         hidden: Whether no picture shows it: something is always in front of it.
+        holds: Whether its fingers are bent, as around something.
     """
 
     points: np.ndarray
@@ -59,6 +62,7 @@ class HandMotion:
     masks: list[np.ndarray]
     hidden: bool = False
     bare: list[np.ndarray | None] | None = None
+    holds: bool = False
 
     def __post_init__(self):
         self.middles = self.points.mean(axis=1)
@@ -428,6 +432,17 @@ class _Fit:
             softs = np.concatenate([softs, np.full(len(near), soft)])
         gaps = (to - pixels[which]) / self.scales[t]
         trust = SEEN * shares * (softs / ((gaps**2).sum(axis=1) + softs**2)) ** 2
+        if self.hands[i].hidden and self.hands[1 - i].holds:
+            # Nothing shows where it is, but that hand is around it.
+            count = len(self.hands[0].points[t][:LOOKED])
+            middles = [place[1][:count].mean(axis=0) for place in places]
+            gap = middles[1 - i] - middles[i]
+            gap -= (gap @ self.rays[t]) * self.rays[t]
+            weight = self.touch[t] / (GRIP * self.unit) ** 2
+            right[:3] += weight * gap
+            square[:3, :3] += weight * (
+                np.eye(3) - np.outer(self.rays[t], self.rays[t])
+            )
         for axis, gap in zip(self.cameras.axes[t][:2], gaps.T, strict=True):
             turned = np.cross(arms[which], axis)
             slopes = np.hstack([np.broadcast_to(axis, turned.shape), turned])

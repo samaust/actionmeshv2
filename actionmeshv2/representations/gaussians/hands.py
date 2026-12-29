@@ -674,14 +674,7 @@ def wrap(
         unit: A meter, for a person of 1.7 m.
     """
     palm, _ = _carried(points, fingers, fingers.palm)
-    # The thumb is the one that starts next to the wrist.
-    knuckles = np.array([finger[0][1] for finger in fingers.bones])
-    thumb = np.linalg.norm(knuckles - fingers.wrist, axis=1).argmin()
-    placed = {}
-    for f, finger in enumerate(fingers.bones):
-        bones = _placed(points, fingers, finger)
-        if len(bones) > 1 and f != thumb:
-            placed[f] = bones
+    placed = _all_but_thumb(points, fingers)
     angles, axes = np.full(len(fingers.bones), np.nan), np.zeros(
         (len(fingers.bones), 3)
     )
@@ -718,6 +711,34 @@ def wrap(
         if left[best] < REACH:
             angles[f] = np.radians(tried[best])
     return angles, axes, float(np.median(list(bent.values())))
+
+
+def bent(points: np.ndarray, fingers: Fingers) -> float:
+    """How much the fingers of a hand are bent, but the thumb, in degrees from the wrist to
+    the tip.
+
+    Args:
+        points: (N, 3) those of the arm in a frame.
+    """
+    placed = _all_but_thumb(points, fingers)
+    start = wrist(points, fingers)
+    told = [_curl(start, points, bones)[1] for bones in placed.values()]
+    return float(np.median(told)) if told else 0.0
+
+
+def _all_but_thumb(
+    points: np.ndarray, fingers: Fingers
+) -> dict[int, list[tuple[np.ndarray, np.ndarray]]]:
+    """The bones of these fingers, as ``_placed``."""
+    # The thumb is the one that starts next to the wrist.
+    knuckles = np.array([finger[0][1] for finger in fingers.bones])
+    thumb = np.linalg.norm(knuckles - fingers.wrist, axis=1).argmin()
+    placed = {}
+    for f, finger in enumerate(fingers.bones):
+        bones = _placed(points, fingers, finger)
+        if len(bones) > 1 and f != thumb:
+            placed[f] = bones
+    return placed
 
 
 def _curl(

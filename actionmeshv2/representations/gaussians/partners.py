@@ -29,7 +29,7 @@ from actionmeshv2.representations.gaussians.bodies import (
 from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
-from actionmeshv2.representations.gaussians.hands import skin_of, wrap, wrist
+from actionmeshv2.representations.gaussians.hands import bent, skin_of, wrap, wrist
 from actionmeshv2.representations.gaussians.steady import slowly
 from actionmeshv2.representations.gaussians.unseen import UnseenHand, find_unseen
 from scipy.ndimage import (
@@ -76,6 +76,7 @@ HOLE = 3  # frames that a contact may be lost for
 HOLDING = (
     40.0  # degrees that the fingers of a hand that holds another one are bent, at least
 )
+AROUND_IT = np.radians(24)  # how much more it bends at each joint around a hidden one
 REACHES = 0.2  # share of these where a finger reaches the other hand, to close on it
 # Frames of the shortest change of how a hand is moved to touch; weight of the other frames
 LINGER, APART = 7.0, 0.02
@@ -379,7 +380,9 @@ def _wrapped(
             axes.append(axis)
         if np.median(bent) < HOLDING:
             continue
-        spins = _together_bent(angles)[..., None] * np.stack(axes)
+        # A hand that no picture shows is not exactly there: it does not tell enough.
+        usual = AROUND_IT if other.hidden else None
+        spins = _together_bent(angles, usual)[..., None] * np.stack(axes)
         if not spins.any():
             continue
         bend_all(
@@ -397,9 +400,10 @@ def _wrapped(
         )
 
 
-def _together_bent(angles: np.ndarray) -> np.ndarray:
+def _together_bent(angles: np.ndarray, usual: float | None = None) -> np.ndarray:
     """(T, F) the angles that close the fingers of a hand, without jumps: those that are not
-    known are as in the frames around, or as those of the other fingers."""
+    known are as in the frames around, or as those of the other fingers, or ``usual``.
+    """
     count = len(angles)
     out = np.full_like(angles, np.nan)
     for f, values in enumerate(angles.T):
@@ -407,9 +411,12 @@ def _together_bent(angles: np.ndarray) -> np.ndarray:
         if len(known) >= max(REACHES * count, 1):
             out[:, f] = np.interp(np.arange(count), known, values[known])
     known = np.isfinite(out[0])
-    if known.sum() < 2:
+    if known.sum() >= 2:
+        out[:, ~known] = out[:, known].mean(axis=1, keepdims=True)
+    elif usual is not None:
+        out[:] = usual
+    else:
         return np.zeros_like(angles)
-    out[:, ~known] = out[:, known].mean(axis=1, keepdims=True)
     out = median_filter(out, (5, 1), mode="nearest")
     return gaussian_filter1d(out, 2, axis=0, mode="nearest")
 
@@ -464,6 +471,11 @@ def _in_motion(person: Person, arm: int, frames: np.ndarray, unit: float) -> Han
         [person.masks[t] for t in frames],
         limb.hidden,
         None if limb.bare is None else [limb.bare[t] for t in frames],
+        limb.fingers is not None
+        and np.median(
+            [bent(_points(person.frames[t])[limb.index], limb.fingers) for t in frames]
+        )
+        >= HOLDING,
     )
 
 
