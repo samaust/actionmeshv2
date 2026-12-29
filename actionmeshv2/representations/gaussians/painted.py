@@ -18,6 +18,7 @@ from actionmeshv2.representations.gaussians.swapping import outward_of
 from scipy.ndimage import distance_transform_edt, map_coordinates
 from scipy.spatial import cKDTree
 
+from actionmeshv2.representations.gaussians.bare import bare_hand, tone
 from actionmeshv2.representations.gaussians.bodies import BodyMotion, _neighbors
 from actionmeshv2.representations.gaussians.hands import Hand, _joints, find_hands
 
@@ -72,6 +73,7 @@ class PaintedHand:
         behind: Share of it that is behind something else, in most pictures.
         holds: Share of the pictures that show it next to what it holds, not alone.
         total: How many pictures there are.
+        bare: (T,) its masks, where it comes out of a sleeve and its color tells it.
     """
 
     hand: Hand
@@ -85,6 +87,7 @@ class PaintedHand:
     behind: float
     holds: float
     total: int
+    bare: list[np.ndarray | None] | None = None
 
     @property
     def known(self) -> bool:
@@ -141,9 +144,10 @@ def paint_hands(
     pixels = body.vertices[..., :2] / body.vertices[..., 2:]
     pixels = pixels * body.focals[:, None, None] + body.center
 
+    bares = [bare_hand(body, hand, pixels, pictures, masks) for hand in hands]
     looks = [
-        _look(body, hand, _patch(body, hand, unit), pixels, pictures, masks, unit)
-        for hand in hands
+        _look(body, hand, _patch(body, hand, unit), pixels, pictures, masks, bare, unit)
+        for hand, bare in zip(hands, bares, strict=True)
     ]
     # Both hands have the same skin: that of the one which is seen best alone.
     skins = [look.skin() for look in looks]
@@ -181,6 +185,7 @@ def paint_hands(
                 _behind(pixels[:, hand.weights.sum(axis=1) > 0.5], others),
                 looks[k].holds,
                 len(pictures),
+                bares[k],
             )
         )
         logger.info(
@@ -245,7 +250,7 @@ def _points(
 @dataclass
 class _Skin:
     """The tone of the skin of someone: (3,) the usual one and how much it changes, see
-    ``_tone``, and how well it is known."""
+    ``tone``, and how well it is known."""
 
     usual: np.ndarray
     spread: np.ndarray
@@ -279,7 +284,7 @@ class _Look:
         sure = self.weights[self.clear, :n] * self.deep[self.clear, :n] ** 2
         if (sure > 0).sum() < 200:
             return None
-        tones = _tone(self.colors[self.clear, :n])[sure > 0]
+        tones = tone(self.colors[self.clear, :n])[sure > 0]
         sure = sure[sure > 0]
         # All skins are redder than a gray sleeve; gloves may not be.
         red = tones[:, 0] > REDDER
@@ -295,7 +300,7 @@ class _Look:
         n = self.patch.count
         weights = self.weights.copy()
         if skin is not None and len(weights):
-            far = abs(_tone(self.colors) - skin.usual) - MOST * skin.spread
+            far = abs(tone(self.colors) - skin.usual) - MOST * skin.spread
             like = np.exp(-((np.maximum(far, 0) / SKIN) ** 2).sum(axis=2) / 2)
             part = (weights[:, :n] * like[:, :n]).sum(axis=1)
             part /= np.maximum(weights[:, :n].sum(axis=1), 1e-12)
@@ -329,6 +334,7 @@ def _look(
     pixels: np.ndarray,
     pictures: list[np.ndarray],
     masks: list[np.ndarray],
+    bare: list[np.ndarray | None] | None,
     unit: float,
 ) -> _Look:
     """What each picture shows of a hand."""
@@ -342,11 +348,17 @@ def _look(
         speeds = np.minimum(np.r_[steps[:1], steps], np.r_[steps, steps[-1:]])
     found, full = [], []
     for t in range(count):
-        height, width = masks[t].shape
+        if bare is not None and bare[t] is None:
+            continue
+        # What of the picture is the hand, and what is the forearm.
+        shown = masks[t] if bare is None else bare[t]
+        height, width = shown.shape
         own = pixels[t][whole > 0.5]
         size = np.ptp(own, axis=0).max()
         inside = ((own >= 0) & (own < [width, height])).all(axis=1).mean()
-        laid = _lay(body, hand, pixels[t], masks[t], size) if inside >= 0.5 else None
+        laid = None
+        if inside >= 0.5:
+            laid = _lay(body, hand, pixels[t], shown, size, bare is not None)
         if laid is None:
             continue
         flat, trust, clear, holds = laid
@@ -360,13 +372,15 @@ def _look(
         weight *= _in_front(skin, flat, spots, places[:, 2], size, unit)
         x0, y0 = np.maximum(np.floor(spots.min(axis=0)).astype(int) - 8, 0)
         x1, y1 = np.ceil(spots.max(axis=0)).astype(int) + 9
-        part = masks[t][y0:y1, x0:x1]
-        if part.size == 0:
+        if shown[y0:y1, x0:x1].size == 0:
             continue
         # Away from the outline, where the colors mix with those behind.
         at = (spots - [x0, y0]).T[::-1]
-        edge = distance_transform_edt(np.pad(part, 1))[1:-1, 1:-1]
-        edge = map_coordinates(edge, at, order=1, cval=0.0)
+        edges = []
+        for mask in (shown, masks[t]):
+            edge = distance_transform_edt(np.pad(mask[y0:y1, x0:x1], 1))[1:-1, 1:-1]
+            edges.append(map_coordinates(edge, at, order=1, cval=0.0))
+        edge = np.r_[edges[0][: patch.count], edges[1][patch.count :]]
         edge = np.clip(edge / max(INSIDE, EDGE * size), 0, 2) / 2
         weight *= np.clip(2 * edge, 0, 1) ** 2
         picture = pictures[t][y0:y1, x0:x1].astype(float) / 255
@@ -394,14 +408,6 @@ def _look(
     )
 
 
-def _tone(colors: np.ndarray) -> np.ndarray:
-    """(..., 3) how red and how blue colors are beside green, and how bright, in
-    logarithms."""
-    logs = np.log(colors + 0.02)
-    red, green, blue = logs[..., 0], logs[..., 1], logs[..., 2]
-    return np.stack([red - green, blue - green, logs.mean(axis=-1)], axis=-1)
-
-
 def _in_front(
     skin: np.ndarray,
     flat: np.ndarray,
@@ -425,13 +431,21 @@ def _in_front(
 
 
 def _lay(
-    body: BodyMotion, hand: Hand, pixels: np.ndarray, mask: np.ndarray, size: float
+    body: BodyMotion,
+    hand: Hand,
+    pixels: np.ndarray,
+    mask: np.ndarray,
+    size: float,
+    alone: bool = False,
 ) -> tuple[np.ndarray, float, bool, bool] | None:
     """(V, 2) the pixels of the body, the hand moved onto the outline of the person, how
     much to trust it, whether nothing of the person is behind it, without which it stays
     where it was, and whether it holds something. None if it is not on the person.
 
     The hand moves, turns and grows in the picture, and each finger turns at its joints.
+
+    Args:
+        mask: (H, W) booleans, the person, or only the hand (``alone``).
     """
     height, width = mask.shape
     whole = hand.weights.sum(axis=1)
@@ -446,7 +460,8 @@ def _lay(
     rest = pixels[whole <= 0.5]
     to_hand = cKDTree(pixels[own]).query(around)[0] if len(around) else np.zeros(0)
     to_rest = cKDTree(rest).query(around)[0] if len(around) else np.zeros(0)
-    around = around[(to_hand < AROUND * size) & (to_hand < to_rest)]
+    if not alone:
+        around = around[(to_hand < AROUND * size) & (to_hand < to_rest)]
     # In front of the body, the outline does not tell where it is.
     trunk = pixels[(body.arms < 0.1)]
     over = cKDTree(trunk).query(pixels[own])[0] < 0.1 * size
@@ -457,7 +472,7 @@ def _lay(
         cells = cells.clip(0, [width - 1, height - 1])
         return float((mask[cells[:, 1], cells[:, 0]] & fine).mean())
 
-    if over.mean() > CLEAR or len(around) < 20:
+    if (over.mean() > CLEAR and not alone) or len(around) < 20:
         share = on(pixels[own])
         return (pixels, 0.1 * share, False, False) if share > LAID else None
     if len(around) > SOME:
@@ -615,11 +630,11 @@ def _fill(
     own = np.flatnonzero(seen[:n])
     if len(own) > 30:
         sources.append((places[own], side[own], colors[own], weights[own], 0.0))
-        usual = np.median(_tone(colors[own]), axis=0)
+        usual = np.median(tone(colors[own]), axis=0)
         arm = n + np.flatnonzero(seen[n:])
         # Skin, not a sleeve: darker skin is redder, and less blue.
-        tone = np.median(_tone(colors[arm]), axis=0) if len(arm) > 30 else -usual
-        if tone[0] > usual[0] - SKIN[0] and tone[1] < usual[1] + SKIN[1]:
+        next_to = np.median(tone(colors[arm]), axis=0) if len(arm) > 30 else -usual
+        if next_to[0] > usual[0] - SKIN[0] and next_to[1] < usual[1] + SKIN[1]:
             sources.append((places[arm], side[arm], colors[arm], weights[arm], OF_ARM))
     for j in others:
         found = np.flatnonzero(told[j][2][: told[j][0].count] > 0)

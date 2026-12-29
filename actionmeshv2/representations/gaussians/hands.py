@@ -23,6 +23,12 @@ logger = logging.getLogger("actionmeshv2")
 FEWEST = 3  # points of the skin of a bone, under which it is left out
 FINGERS = 4  # at least, that leave from the same bone: a hand
 JOLT, SPEED = 35.0, 8.0  # degrees that a hand may turn at once, and more in each frame
+LEAST, KNOWN = 3, 0.1  # frames, and share of them, that tell the pose of a hand
+# To close on another hand: from how much a finger is bent on it tells the axis, up to how much,
+# in degrees from the wrist to its tip, and what is left to it at most to touch, in meters
+FLAT, FIST, REACH = 20.0, 240.0, 0.012
+TIGHT, PALM = 0.007, 0.03  # how well they have to, and from which gap on it is the same
+HOLDS = 8.0  # frames that a hand turns as in the last one that tells its pose, twice at most
 WRONG = 0.08  # farther off than this, in meters too, it is something else, as an arm
 SAMPLES = 2500  # points on the skin of a hand
 SKINNED = 3000  # of those that tell when it touches another one
@@ -112,34 +118,32 @@ def find_hands(
 
 
 def steady_hands(
-    skin: np.ndarray, hands: list[Hand], asset_frame: int
-) -> tuple[np.ndarray, int]:
+    skin: np.ndarray,
+    hands: list[Hand],
+    asset_frame: int,
+    sure: np.ndarray | None = None,
+) -> tuple[np.ndarray, int, int]:
     """(T, V, 3) the skin of a body, and how many hands were wrong in it: a model that sees
     one picture at a time may take a hand for the other side of it, or for that of someone
     else. A hand that turns away and back faster than hands do goes as in the frames
-    around."""
-    out, count = skin.copy(), 0
+    around. Then how many it only guessed, whose fingers are posed as in these too.
+
+    Args:
+        sure: See ``BodyMotion``.
+    """
+    out, wrong, guessed = skin.copy(), 0, 0
     times = np.arange(len(skin))
     for hand in hands:
         turns = np.stack([_turn(skin[asset_frame], x, hand, 0) for x in skin])
         cosines = (np.einsum("aij,bij->ab", turns, turns) - 1) / 2
         apart = np.degrees(np.arccos(cosines.clip(-1, 1)))
-        # The longest way through the frames without such a jump, by that of the asset.
         fine = apart <= JOLT + SPEED * np.abs(times[:, None] - times)
-        good = [asset_frame]
-        for way in (1, -1):
-            frames = times[asset_frame::way]
-            lengths, before = {asset_frame: 0}, {}
-            for t in frames[1:]:
-                known = [u for u in lengths if fine[u, t]]
-                if known:
-                    before[t] = max(known, key=lambda u: (lengths[u], -abs(t - u)))
-                    lengths[t] = lengths[before[t]] + 1
-            t = max(lengths, key=lambda u: lengths[u])
-            while t != asset_frame:
-                good.append(t)
-                t = before[t]
-        good = np.sort(good)
+        told = times
+        if sure is not None:
+            told = np.flatnonzero(sure[:, hand.bones[0]])
+            if len(told) < max(LEAST, KNOWN * len(times)):
+                told = times
+        good = _longest(told, fine, asset_frame)
         whole = hand.weights.sum(axis=1)
         own = whole > 0
         wrists = np.stack([_joints(x, hand)[0] for x in skin])
@@ -151,10 +155,50 @@ def steady_hands(
             some = Rotation.from_rotvec(part * Rotation.from_matrix(turn).as_rotvec())
             goal = (1 - part) * (skin[a, own] - wrists[a])
             goal += part * (skin[b, own] - wrists[b]) @ turn
+            if t in told or not (fine[a, t] and fine[b, t]):
+                wrong += 1
+            else:
+                guessed += 1
+                # Far from what is sure, the palm turns as it guesses.
+                far = min(abs(t - a), abs(t - b)) * (1 if b > a else 2)
+                away = turns[t] @ (some.as_matrix() @ turns[a]).T
+                away = Rotation.from_matrix(away).as_rotvec()
+                share = np.clip(far / HOLDS - 1, 0, 1)
+                some = Rotation.from_rotvec(share * away) * some
             goal = some.apply(goal) + wrists[t]
             out[t, own] += whole[own, None] * (goal - skin[t, own])
-            count += 1
-    return out, count
+    return out, wrong, guessed
+
+
+def _longest(told: np.ndarray, fine: np.ndarray, asset_frame: int) -> np.ndarray:
+    """The most of some frames that go one after the other without a jump, by that of the
+    asset if it is one of them.
+
+    Args:
+        fine: (T, T) booleans: whether a hand may go from a frame to another.
+    """
+    if asset_frame in told:
+        # Away from it, to both sides.
+        sides = [told[told >= asset_frame], told[told <= asset_frame][::-1]]
+    else:
+        sides = [told]
+    good: set[int] = set()
+    for frames in sides:
+        lengths: dict[int, int] = {}
+        before: dict[int, int] = {}
+        for t in frames:
+            known = [u for u in lengths if fine[u, t]]
+            if known:
+                before[t] = max(known, key=lambda u: (lengths[u], -abs(t - u)))
+                lengths[t] = lengths[before[t]] + 1
+            elif not lengths or asset_frame not in told:
+                lengths[t] = 0
+        t = max(lengths, key=lambda u: lengths[u])
+        good.add(t)
+        while t in before:
+            t = before[t]
+            good.add(t)
+    return np.array(sorted(good))
 
 
 def lay_hands(
@@ -609,6 +653,87 @@ def close(
         out[f] = np.radians(angles[costs.argmin()]) * spin @ palm
         left += costs.min() / len(fingers.bones)
     return out, left
+
+
+def wrap(
+    points: np.ndarray,
+    fingers: Fingers,
+    skin: np.ndarray,
+    out: np.ndarray,
+    unit: float,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """How much more to bend the fingers for them to lie on another hand: (F,) the angle at
+    each joint, not a number for those that do not reach it, and (F, 3) the axis, as
+    ``close``, zero for the thumb, which may be up; and how much they are bent already, in
+    degrees from the wrist to the tip.
+
+    Args:
+        points: (N, 3) those of the arm in a frame.
+        skin, out: (M, 3) and (M, 3) points all over the skin of the other hand, and the way
+            out there.
+        unit: A meter, for a person of 1.7 m.
+    """
+    palm, _ = _carried(points, fingers, fingers.palm)
+    # The thumb is the one that starts next to the wrist.
+    knuckles = np.array([finger[0][1] for finger in fingers.bones])
+    thumb = np.linalg.norm(knuckles - fingers.wrist, axis=1).argmin()
+    placed = {}
+    for f, finger in enumerate(fingers.bones):
+        bones = _placed(points, fingers, finger)
+        if len(bones) > 1 and f != thumb:
+            placed[f] = bones
+    angles, axes = np.full(len(fingers.bones), np.nan), np.zeros(
+        (len(fingers.bones), 3)
+    )
+    if not placed:
+        return angles, axes, 0.0
+    ways, bent = {}, {}
+    for f, bones in placed.items():
+        ways[f], bent[f] = _curl(wrist(points, fingers), points, bones)
+    usual = sum(ways.values())
+    tree = cKDTree(skin)
+    tried = np.arange(0, LARGE + 1, LARGE / 16)
+    for f, bones in placed.items():
+        axis = ways[f] if bent[f] > FLAT else usual
+        axis = axis / max(np.linalg.norm(axis), 1e-12)
+        axes[f] = axis @ palm
+        few = [points[own][:: max(own.sum() // FEW, 1)] for own, _ in bones]
+        costs = (tried / LOT) ** 2
+        costs[(bent[f] + len(bones) * tried > FIST) & (tried > 0)] = np.inf
+        left = np.empty(len(tried))
+        for i, angle in enumerate(np.radians(tried)):
+            gaps = []
+            for own, (_, turn, move) in zip(
+                few, _bent(bones, angle * axis), strict=True
+            ):
+                places = own @ turn.T + move
+                near = tree.query(places)[1]
+                away = ((places - skin[near]) * out[near]).sum(axis=1)
+                gaps.append(np.quantile(away, SKIN) / unit)
+            left[i] = min(gaps[-2:])
+            for k, gap in enumerate(gaps):
+                if k >= len(gaps) - 2 or gap < 0:  # only its end needs to touch
+                    costs[i] += (np.clip(gap, -PALM, PALM) / TIGHT) ** 2
+        best = costs.argmin()
+        if left[best] < REACH:
+            angles[f] = np.radians(tried[best])
+    return angles, axes, float(np.median(list(bent.values())))
+
+
+def _curl(
+    start: np.ndarray, points: np.ndarray, bones: list[tuple[np.ndarray, np.ndarray]]
+) -> tuple[np.ndarray, float]:
+    """(3,) the axis about which a finger is bent, longer if it is more, and by how many
+    degrees, from the wrist (``start``) to the tip."""
+    places = [start, *(joint for _, joint in bones), points[bones[-1][0]].mean(axis=0)]
+    parts = np.diff(places, axis=0)
+    parts /= np.linalg.norm(parts, axis=1, keepdims=True)
+    turns = np.cross(parts[:-1], parts[1:])
+    sizes = np.linalg.norm(turns, axis=1)
+    turns *= np.arctan2(sizes, (parts[:-1] * parts[1:]).sum(axis=1))[:, None]
+    turns /= np.maximum(sizes, 1e-12)[:, None]
+    axis = turns.sum(axis=0)
+    return axis, float(np.degrees(np.linalg.norm(axis)))
 
 
 def wrist(points: np.ndarray, fingers: Fingers) -> np.ndarray:

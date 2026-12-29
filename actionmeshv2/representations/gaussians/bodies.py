@@ -89,6 +89,8 @@ class BodyMotion:
         bones: (V,) the bone that each point goes with the most, for the fingers. None: they
             go with the skin that is next to them, maybe that of another finger.
         parents: (J,) the bone that each bone hangs on, itself or -1 for the first.
+        sure: (T, J) booleans: the bones of the hands that it looked at closely in each picture.
+            In the others, it only guesses their pose. None: all are as good.
     """
 
     vertices: np.ndarray
@@ -98,6 +100,7 @@ class BodyMotion:
     center: np.ndarray
     bones: np.ndarray | None = None
     parents: np.ndarray | None = None
+    sure: np.ndarray | None = None
 
 
 @dataclass
@@ -110,6 +113,7 @@ class Arm:
         fingers: Its fingers, if the bones of the body are known.
         longer: How many times longer it may get, to reach something.
         hidden: Whether its hand is a new one that no picture shows.
+        bare: (T,) the masks of its hand, where its color tells it.
     """
 
     index: np.ndarray
@@ -118,6 +122,7 @@ class Arm:
     fingers: Fingers | None = None
     longer: float = LONGER
     hidden: bool = False
+    bare: list[np.ndarray | None] | None = None
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -134,7 +139,22 @@ def load_body(path: str, frames: np.ndarray) -> BodyMotion:
         data["center"].astype(float),
         data["bones"].astype(int) if "bones" in data else None,
         data["parents"].astype(int) if "parents" in data else None,
+        data["sure"][frames].astype(bool) if "sure" in data else None,
     )
+
+
+def posed_surely(body: BodyMotion, asset_frame: int = 0) -> BodyMotion:
+    """The same body, its hands posed as in the frames around where it only guesses them."""
+    if body.sure is None or body.bones is None or body.parents is None:
+        return body
+    links = _neighbors(body.faces, body.vertices.shape[1])
+    hands = find_hands(body.bones, body.parents, body.arms, links)
+    skin, wrong, guessed = steady_hands(body.vertices, hands, asset_frame, body.sure)
+    logger.info(
+        f"Hands that the body only guesses: {guessed}, and {wrong} turned away and back: "
+        "posed as in the frames around"
+    )
+    return replace(body, vertices=skin, sure=None)
 
 
 def follow_arms(
@@ -158,6 +178,7 @@ def follow_arms(
         painted: Hands of the body that take the place of those of the asset. There may be
             more Gaussians then: the new ones are the last.
     """
+    body = posed_surely(body, asset_frame)
     posed = frames[asset_frame]
     centers = posed.positions.double().cpu().numpy()
     solid = centers[(posed.opacities > SOLID).cpu().numpy()]
@@ -182,7 +203,7 @@ def follow_arms(
     hidden: list[np.ndarray] = []  # arms whose hand the asset does not have
     if body.bones is not None and body.parents is not None:
         hands = find_hands(body.bones, body.parents, body.arms, links)
-        skin, wrong = steady_hands(skin, hands, asset_frame)
+        skin, wrong, _ = steady_hands(skin, hands, asset_frame)
         if wrong:
             logger.info(f"Hands of the body turned away and back: {wrong} left out")
     skin = _steady_limbs(skin, body.arms, limbs, cameras)
@@ -256,6 +277,9 @@ def follow_arms(
     for arm, limb in zip(arms, limbs, strict=True):
         own = [hand for hand in fresh if hand.weights[limb].any()]
         arm.hidden = any(hand is other for hand in own for other in unseen)
+        for one in painted or []:
+            if any(hand is one.hand for hand in own):
+                arm.bare = one.bare
     height = np.ptp(positions[asset_frame], axis=0).max()
     logger.info(
         "Arms moved as those of the body: by "
@@ -643,19 +667,33 @@ def _hold(
     )
     for run in np.split(np.arange(len(known)), np.flatnonzero(np.diff(known) > 1) + 1):
         spins[run] = median_filter(spins[run], (5, 1, 1), mode="nearest")
-    index = torch.from_numpy(chosen)
-    for t, frame in enumerate(frames):
-        spin = parts[0, t] * spins[before[t]] + parts[1, t] * spins[after[t]]
-        if not spin.any():
-            continue
-        points = now(t)
-        moved, turned = bend(points, fingers, spin)
-        frames[t] = _placed_at(frame, index, moved, turned)
+    bend_all(frames, chosen, fingers, spins, before, after, parts)
     told = np.degrees(np.linalg.norm(spins, axis=2))
     logger.info(
         f"Fingers bent by {told.mean():.0f} degrees more or less at each joint, on "
         f"average, to lie on the object, {told.max():.0f} at most"
     )
+
+
+def bend_all(
+    frames: list[Gaussians],
+    chosen: np.ndarray,
+    fingers: Fingers,
+    spins: np.ndarray,
+    before: np.ndarray,
+    after: np.ndarray,
+    parts: np.ndarray,
+) -> None:
+    """Bend the fingers of an arm, in place, by the (K, F, 3) turns of some frames, less and
+    less away from them: see ``_hold``."""
+    index = torch.from_numpy(chosen)
+    for t, frame in enumerate(frames):
+        spin = parts[0, t] * spins[before[t]] + parts[1, t] * spins[after[t]]
+        if not spin.any():
+            continue
+        points = frame.positions.double().cpu().numpy()[chosen]
+        moved, turned = bend(points, fingers, spin)
+        frames[t] = _placed_at(frame, index, moved, turned)
 
 
 def _placed_at(

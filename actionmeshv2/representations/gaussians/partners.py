@@ -23,12 +23,13 @@ from actionmeshv2.representations.gaussians.bodies import (
     _reached,
     _swung,
     Arm,
+    bend_all,
     BodyMotion,
 )
 from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
-from actionmeshv2.representations.gaussians.hands import skin_of, wrist
+from actionmeshv2.representations.gaussians.hands import skin_of, wrap, wrist
 from actionmeshv2.representations.gaussians.steady import slowly
 from actionmeshv2.representations.gaussians.unseen import UnseenHand, find_unseen
 from scipy.ndimage import (
@@ -72,6 +73,10 @@ SHORTEST = 3  # frames of a contact, less is a hand that passes
 AWAY = 5  # frames before and after a contact where hands must not go through each other
 BY = 0.25  # meters around a hand where the rest of someone may cover it
 HOLE = 3  # frames that a contact may be lost for
+HOLDING = (
+    40.0  # degrees that the fingers of a hand that holds another one are bent, at least
+)
+REACHES = 0.2  # share of these where a finger reaches the other hand, to close on it
 # Frames of the shortest change of how a hand is moved to touch; weight of the other frames
 LINGER, APART = 7.0, 0.02
 
@@ -238,7 +243,7 @@ def join_hands(
             ):
                 moves[k][arm, frames], spins[k][arm, frames] = move, spin
             if a not in first.unseen and b not in second.unseen:
-                clasped.append(((a, b), frames))
+                clasped.append(((a, b), run, frames))
             else:
                 holding.append(((a, b), run))
             continue
@@ -251,7 +256,8 @@ def join_hands(
     told = []
     for k in range(2):
         people[k] = _with_hands(people[k], moves[k], told, spins=spins[k])
-    for arms, frames in clasped:
+    for arms, run, frames in clasped:
+        _wrapped(people, arms, run, height / 1.7)
         _pressed(people, arms, frames, height / 1.7)
     for arms, run in holding:
         for k in range(2):
@@ -354,6 +360,60 @@ def _held(
     return gaussian_filter1d(out, 1, axis=0, mode="nearest")
 
 
+def _wrapped(
+    people: list[Person], arms: tuple[int, int], run: np.ndarray, unit: float
+) -> None:
+    """Close the fingers of two hands that touch, where they are around each other: a model
+    of the body, that sees one person at a time, leaves them too open."""
+    limbs = [person.arms[arm] for person, arm in zip(people, arms, strict=True)]
+    told = []
+    for k in range(2):
+        person, limb, other = people[k], limbs[k], limbs[1 - k]
+        other_frames = people[1 - k].frames
+        angles, axes = np.empty((len(run), len(limb.fingers.bones))), []
+        bent = np.empty(len(run))
+        for n, t in enumerate(run):
+            skin = skin_of(_points(other_frames[t])[other.index], other.fingers)
+            points = _points(person.frames[t])[limb.index]
+            angles[n], axis, bent[n] = wrap(points, limb.fingers, *skin, unit)
+            axes.append(axis)
+        if np.median(bent) < HOLDING:
+            continue
+        spins = _together_bent(angles)[..., None] * np.stack(axes)
+        if not spins.any():
+            continue
+        bend_all(
+            person.frames,
+            limb.index,
+            limb.fingers,
+            spins,
+            *_fades(len(person.frames), run),
+        )
+        told.append(np.degrees(np.linalg.norm(spins, axis=2)))
+    if told:
+        logger.info(
+            f"Fingers bent by {np.mean(told):.0f} degrees more at each joint, on average, "
+            f"to close on the other hand, {np.max(told):.0f} at most"
+        )
+
+
+def _together_bent(angles: np.ndarray) -> np.ndarray:
+    """(T, F) the angles that close the fingers of a hand, without jumps: those that are not
+    known are as in the frames around, or as those of the other fingers."""
+    count = len(angles)
+    out = np.full_like(angles, np.nan)
+    for f, values in enumerate(angles.T):
+        known = np.flatnonzero(np.isfinite(values))
+        if len(known) >= max(REACHES * count, 1):
+            out[:, f] = np.interp(np.arange(count), known, values[known])
+    known = np.isfinite(out[0])
+    if known.sum() < 2:
+        return np.zeros_like(angles)
+    out[:, ~known] = out[:, known].mean(axis=1, keepdims=True)
+    out = median_filter(out, (5, 1), mode="nearest")
+    return gaussian_filter1d(out, 2, axis=0, mode="nearest")
+
+
 def _pressed(
     people: list[Person], arms: tuple[int, int], frames: np.ndarray, unit: float
 ) -> None:
@@ -403,6 +463,7 @@ def _in_motion(person: Person, arm: int, frames: np.ndarray, unit: float) -> Han
         rests,
         [person.masks[t] for t in frames],
         limb.hidden,
+        None if limb.bare is None else [limb.bare[t] for t in frames],
     )
 
 

@@ -58,6 +58,7 @@ class HandMotion:
     rest: list[np.ndarray]
     masks: list[np.ndarray]
     hidden: bool = False
+    bare: list[np.ndarray | None] | None = None
 
     def __post_init__(self):
         self.middles = self.points.mean(axis=1)
@@ -66,14 +67,16 @@ class HandMotion:
 @dataclass
 class _Shown:
     """What a mask shows around a hand: the pixels ``low`` on, which of them are of the
-    person, which are of the other one and may hide the hand, all those of the other one, and
-    (P, 2) those that only the hand can cover."""
+    person, which are of the other one and may hide the hand, all those of the other one,
+    (P, 2) those that only the hand can cover, and which are of the hand, if its color tells
+    it."""
 
     low: np.ndarray
     own: np.ndarray
     hiding: np.ndarray
     other: np.ndarray
     targets: np.ndarray
+    bare: np.ndarray | None = None
 
 
 def lay_on(
@@ -172,15 +175,19 @@ class _Fit:
         own = mask[window]
         if not own.any():
             return None
-        free = ~self._covers(hand.rest[t], low, own.shape, t)
-        rows, columns = np.nonzero(free & own)
+        bare = None if hand.bare is None else hand.bare[t]
+        if bare is None:
+            free = ~self._covers(hand.rest[t], low, own.shape, t) & own
+        else:
+            free = bare = bare[window]
+        rows, columns = np.nonzero(free)
         targets = np.stack([columns, rows], axis=1)[:: max(len(rows) // PIXELS, 1)]
         # What is of the other person hides the hand if it is in front of it.
         far = np.median(self._pixels(hand.points[t], t)[1])
         rest = self.hands[1 - i].rest[t]
         rest = rest[self._pixels(rest, t)[1] < far]
         hiding = other[window] & self._covers(rest, low, own.shape, t)
-        return _Shown(low, own, hiding, other[window], targets + low + 0.5)
+        return _Shown(low, own, hiding, other[window], targets + low + 0.5, bare)
 
     def _covers(
         self, points: np.ndarray, low: np.ndarray, shape: tuple[int, int], t: int
@@ -381,10 +388,7 @@ class _Fit:
         at = np.floor(pixels).astype(int) - shown.low
         at = at.clip(0, np.array(taken.shape[::-1]) - 1)
         which = np.flatnonzero(~taken[at[:, 1], at[:, 0]])
-        closest = distance_transform_edt(
-            ~taken, return_distances=False, return_indices=True
-        )[::-1]
-        to = closest[:, at[which, 1], at[which, 0]].T + shown.low + 0.5
+        to = _closest(taken, at[which]) + shown.low + 0.5
         shares = np.full(len(which), 1 / len(pixels))
         softs = np.full(len(which), soft)
         if self.hands[i].hidden:
@@ -393,10 +397,7 @@ class _Fit:
             spots = at[: len(self.hands[i].points[t][:LOOKED])]
             if under.any():
                 out = np.flatnonzero(~under[spots[:, 1], spots[:, 0]])
-                closest = distance_transform_edt(
-                    ~under, return_distances=False, return_indices=True
-                )[::-1]
-                there = closest[:, spots[out, 1], spots[out, 0]].T + shown.low + 0.5
+                there = _closest(under, spots[out]) + shown.low + 0.5
                 kept = which >= len(spots)
                 which = np.concatenate([which[kept], out])
                 to = np.concatenate([to[kept], there])
@@ -405,13 +406,20 @@ class _Fit:
         elif shown.own.any():
             # The other hand may hide some of it, but better not more than it has to.
             behind = np.flatnonzero((taken & ~shown.own)[at[:, 1], at[:, 0]])
-            closest = distance_transform_edt(
-                ~shown.own, return_distances=False, return_indices=True
-            )[::-1]
-            out = closest[:, at[behind, 1], at[behind, 0]].T + shown.low + 0.5
+            out = _closest(shown.own, at[behind]) + shown.low + 0.5
             which, to = np.concatenate([which, behind]), np.concatenate([to, out])
             shares = np.concatenate([shares, np.full(len(behind), SHY / len(pixels))])
             softs = np.concatenate([softs, np.full(len(behind), FAR * self.unit)])
+        if shown.bare is not None and shown.bare.any():
+            # On the person, but not on the hand: on a sleeve.
+            spots = at[: len(self.hands[i].points[t][:LOOKED])]
+            on = (shown.own & ~shown.bare)[spots[:, 1], spots[:, 0]]
+            out = np.flatnonzero(on)
+            which = np.concatenate([which, out])
+            there = _closest(shown.bare, spots[out]) + shown.low + 0.5
+            to = np.concatenate([to, there])
+            shares = np.concatenate([shares, np.full(len(out), 1 / len(pixels))])
+            softs = np.concatenate([softs, np.full(len(out), FAR * self.unit)])
         if len(shown.targets) >= FEWEST and not self.hands[i].hidden:
             near = cKDTree(pixels).query(shown.targets)[1]
             which = np.concatenate([which, near])
@@ -426,3 +434,9 @@ class _Fit:
             right += slopes.T @ (trust * gap)
             square += slopes.T @ (slopes * trust[:, None])
         return right, square
+
+
+def _closest(mask: np.ndarray, spots: np.ndarray) -> np.ndarray:
+    """(N, 2) the pixels of a mask next to (N, 2) others."""
+    index = distance_transform_edt(~mask, return_distances=False, return_indices=True)
+    return index[::-1, spots[:, 1], spots[:, 0]].T

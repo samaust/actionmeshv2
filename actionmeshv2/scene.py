@@ -26,6 +26,7 @@ from actionmeshv2.representations.gaussians.bodies import (
     Arm,
     BodyMotion,
     follow_arms,
+    posed_surely,
     reach,
 )
 from actionmeshv2.representations.gaussians.cameras import (
@@ -381,6 +382,7 @@ def _animated(
         painted = []
         if video.new_hands and not (body.bones is None or body.parents is None):
             pictures = [np.asarray(frame.convert("RGB")) for frame in frames]
+            body = posed_surely(body, asset_frame)
             found = paint_hands(body, pictures, masks, others)
             painted = [hand for hand in found if hand is not None and hand.known]
         animation.frames, animation.node_positions, animation.node_rotations, arms = (
