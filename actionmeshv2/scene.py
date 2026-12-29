@@ -385,6 +385,12 @@ def _animated(
             body = posed_surely(body, asset_frame)
             found = paint_hands(body, pictures, masks, others)
             painted = [hand for hand in found if hand is not None and hand.known]
+            if len(painted) < len(found):
+                logger.info(
+                    f"No new hand for {len(found) - len(painted)}: too few pictures show "
+                    "it, and nothing that would hide it is in front of it, or it holds "
+                    "something"
+                )
         animation.frames, animation.node_positions, animation.node_rotations, arms = (
             follow_arms(
                 animation.frames,

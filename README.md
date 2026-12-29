@@ -393,8 +393,10 @@ Experimental: tested on four renders and on three real clips.
   a man in front of an orange wall gets an orange back. Shrink the mask by 4 pixels (at 1080p) and blur it a little
   before the splat is made; this is much better, but some of it may stay.
 - **The model of the body** may take the hand of the other person for that of the one it looks at. If they put their
-  hands flat on each other, or one holds the other, paint the other person gray before it looks, and keep what it is more
-  often sure of (see `sure` above): from 20-40% of the frames to 50-70% in the tango below, the same in the handshake.
+  hands flat on each other, or one holds the other, let it look a second time with the other person painted
+  gray, and if it is then more often sure (see `sure` above), take the hands from there: from 20-40% of the frames to
+  50-80% in the tango below, the same in the handshake. Only the hands: put them on the wrists of the first time, as it
+  guesses the arms worse without the other person, and a hand that is not where it should be gets lost.
   Hands that turn away and back within a few frames are left out by themselves.
 - **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
   touch to a single camera, and are joined. This option keeps them apart.
