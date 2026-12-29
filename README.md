@@ -176,8 +176,8 @@ orientation, place and size.
   together, with some of the background between them. With `bones` and `parents`, people get new hands instead: the shape
   is that of the model of the body, the colors are those of the pictures that show each part of them best. What no picture
   shows is painted as what is next to it on the same side, the palm or the back, on this hand, the forearm or the other
-  hand. They start at the wrist, or where the arm of the splat ends, up to 16 cm before it. A hand of the splat stays if it
-  holds something, or if no picture shows the hand and nothing is in front of it (it may be in a pocket). An arm that the
+  hand. They start at the wrist, or where the arm of the splat ends, up to 16 cm before it, also if this arm is open at the
+  back. A hand of the splat stays if it holds something, or if no picture shows the hand and nothing is in front of it (it may be in a pocket). An arm that the
   splat does not have gets none. Rings and nails get blurred. `--keep_hands` keeps all those of the splat.
 - **No trembling.** A model of the body sees one picture at a time, and is a bit wrong in another way in each; so is the
   correction of the motion with the video. The arms are replaced by the motion with the least jerk that stays close to
@@ -424,30 +424,30 @@ errors, 1 to 2% of the fingers are in it (2 to 3%), and the fingertips 0.4 cm fr
 
 On three real clips of [Pexels](https://www.pexels.com/), with SAM 2, ViPE and SAM 3D Body, on an A40. There is no truth
 for them: contacts are compared with what the video shows, and the outline of both people with the masks. The distance
-is from the closest part of a hand to the other person, as drawn (median over the frames of each contact):
+is from the closest part of a hand to the other person, as drawn (median over the frames of each contact), first with
+the new hands, then with those of the splats (`--keep_hands`), for a person of 1.7 m:
 
 | | Hand from the other person in contact | Outline shared with the video | Contact found (seen by eye) |
 |---|---|---|---|
-| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 1.1, 0.4 cm | 90% | 31-51, 69-78 (33-51, 70-78) |
-| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.8, 0.6, 0.2 cm | 91% | 10-58, 69-83, 91-95 (12-57, 70-86, 91-95) |
-| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 0.9 at most | 87% | 0-79 (0-79) |
+| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.2, 0.1 cm (1.1, 0.4) | 90% (90%) | 32-51, 69-78 (33-51, 70-78) |
+| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.2, 0.2, 0.1 cm (0.4, 0.3, 0.1) | 91% (91%) | 10-58, 69-83, 91-95 (12-57, 70-86, 91-95) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 1.3 at most (0.2, 0.9) | 87% (87%) | 0-79 (0-79) |
 
-- These are with the hands of the splats too. New ones were tried on the same clips, not yet with the correction by the
-  video: on frames that are left out when they are painted, they share 71% of the outline of the hands of the video (62% for
-  those of the splats), and their colors are 20 of 255 off (26).
-- How much a hand shakes, as the second difference of its middle over the frames in a picture 1280 pixels wide: 0.9 and 1.1
-  pixels for the hands that meet on the beach (2.6 and 2.9 without the smoothing), 0.3 and 0.4 for the free ones (1.9 and
-  1.4), 1.4 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
+- On frames that are left out when they are painted, the new hands share 71% of the outline of the hands of the video (62%
+  for those of the splats), and their colors are 20 of 255 off (26).
+- How much a hand shakes, as the second difference of its middle over the frames in a picture 1280 pixels wide: 0.9 and 1.0
+  pixels for the hands that meet on the beach (2.6 and 2.9 without the smoothing), 0.3 and 0.5 for the free ones (1.9 and
+  1.4), 0.6 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
   alone shook by 6; the claps themselves stay sudden.
-- Where a contact is found a few frames too early or too late, the hands are still up to 9 cm apart there.
-- The skins of the two models of the body touch, but the drawn hands may keep other fingers bent than these: this is
-  most of what is left in the high-fives.
-- The beach was run with `--camera_tilt 7`, which the horizon tells. The second man shows a closed fist in the frame of
-  his splat: his open hand looks ragged. He also walks nearer before the handshake, which is not all found.
+- Where a contact is found a few frames too early or too late, the hands are still up to 8 cm apart there.
+- Fingers stay a bit more open than in the video when they close: the fists of the fist bump, and his grip in the tango.
+- In the splat of the second woman, the raised arm has no back: her new hand is fixed to what there is of it, and the seam
+  shows at the wrist.
+- The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, which
+  is not all found.
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
-- In the tango, her hand is inside his all along: the splat has none, and her forearm ends in his fist. Some specks of
-  this forearm stay behind when she turns. His other hand lies on her back in the video for longer than is found
-  (3-16), and is not drawn either. His back stays a little orange, from the wall.
+- In the tango, her hand is inside his all along: the splat has none, she gets a new one. His other hand, on her back, is
+  not drawn: his splat has no forearm to fix it to. His back stays a little orange, from the wall.
 
 A clip of 80 to 96 frames takes about 15 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
