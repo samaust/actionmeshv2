@@ -376,8 +376,8 @@ Experimental: tested on four renders and on three real clips.
 - **Hands are solid.** In contact, both hands move and turn a little about the wrist until each has the outline that
   the masks show, the one that hides the other is in front, their skins touch, and none goes into the other.
 - **A hand inside the other one** does not show in any picture, and the splat has none. It gets a new one, with the pose
-  that the model of the body guesses, which stays behind the hand that holds it. With `--keep_hands`, the arm goes on to
-  this hand instead, from where the model of the body sees the wrist.
+  that the model of the body guesses, which stays behind the hand that holds it, and in its middle if its fingers are bent. With
+  `--keep_hands`, the arm goes on to this hand instead, from where the model of the body sees the wrist.
 - **Contact and release.** Two hands touch from when the pictures show no gap between the two people next to
   them until they show one, or until one hand suddenly moves away from the other, if they are about as far
   for 3 frames at least. During a long contact, the two people move in depth too, not only their arms.
@@ -401,7 +401,8 @@ Experimental: tested on four renders and on three real clips.
 - **`--no_touch`**: hands that only pass in front of each other, 35 cm apart in depth, look the same as hands that
   touch to a single camera, and are joined. This option keeps them apart.
 - **Fingers close** on the other hand until they touch it, if they are bent already, by 40 degrees or more: flat hands stay
-  flat. The thumb stays as the model of the body tells.
+  flat. Around a hand that no picture shows, they close by a usual amount if they do not reach it. The
+  thumb stays as the model of the body tells.
 - Not both `--partner` and `--object` yet. Fingers may go into the forearm of the other person a bit, and nothing keeps
   bodies from entering each other.
 
@@ -429,8 +430,8 @@ pictures. The hands meet, but both may be 3 to 16 cm from their true place, as t
 
 These numbers are with the hands of the splats, which are perfect here. New hands (`--keep_hands` is off) are painted 12 of
 255 off their true colors where a picture shows them, and 15 where none does. They lie as far from their true place as the
-others before the correction with the video (10 cm, most of it in depth), but are then 6 cm from it in the handshake and the
-high-five, where those of the splats are 5 and 4 cm from it. The gap in contact is 0.5 and 1.0 cm. On the ball of the dribble above, with three sets of
+others before the correction with the video (10 cm, most of it in depth), but are then 8 and 6 cm from it in the handshake
+and the high-five, where those of the splats are 5 and 4 cm from it. The gap in contact is 0.3 and 0.7 cm. On the ball of the dribble above, with three sets of
 errors, 1 to 2% of the fingers are in it (2 to 3%), and the fingertips 0.4 cm from it.
 
 On three real clips of [Pexels](https://www.pexels.com/), with SAM 2, ViPE and SAM 3D Body, on an A40. There is no truth
@@ -440,18 +441,21 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 
 | | Hand from the other person in contact | Outline shared with the video | Contact found (seen by eye) |
 |---|---|---|---|
-| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.2, 0.1 cm (1.1, 0.4) | 90% (90%) | 32-51, 69-78 (33-51, 70-78) |
-| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.2, 0.2, 0.1 cm (0.4, 0.3, 0.1) | 91% (91%) | 10-58, 69-83, 91-95 (12-57, 70-86, 91-95) |
-| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 1.3 at most (0.2, 0.9) | 87% (87%) | 0-79 (0-79) |
+| Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.2, 0.2 cm (1.1, 0.4) | 90% (90%) | 32-51, 69-78 (33-51, 70-78) |
+| Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.3, 0.2, 0.2 cm (0.4, 0.3, 0.1) | 91% (91%) | 10-58, 69-82, 91-95 (12-57, 70-86, 91-95) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 0.6 at most (0.2, 0.9) | 87% (87%) | 0-79 (0-79) |
 
 - On frames that are left out when they are painted, the new hands share 71% of the outline of the hands of the video (62%
   for those of the splats), and their colors are 20 of 255 off (26).
 - How much a hand shakes, as the second difference of its middle over the frames in a picture 1280 pixels wide: 0.9 and 1.0
   pixels for the hands that meet on the beach (2.6 and 2.9 without the smoothing), 0.3 and 0.5 for the free ones (1.9 and
-  1.4), 0.6 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
+  1.4), 0.9 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
   alone shook by 6; the claps themselves stay sudden.
-- Where a contact is found a few frames too early or too late, the hands are still up to 8 cm apart there.
-- Fingers stay a bit more open than in the video when they close: the fists of the fist bump, and his grip in the tango.
+- Where a contact is found a few frames too early or too late, the hands are still up to 6 cm apart there.
+- The fingers close as in the video: flat hands in the handshake, fists in the fist bump, his hand around hers in the
+  tango, with the thumb up. Before the model of the body looked closely at the hands, they stayed half open. Her fingers
+  stay straight behind his hand, and in the high-five a fingertip still goes through the other hand in some frames.
+- The tango was joined a second time, from the same animation, once a hidden hand went into the grip of the other one.
 - In the splat of the second woman, the raised arm has no back: her new hand is fixed to what there is of it, and the seam
   shows at the wrist.
 - The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, which
