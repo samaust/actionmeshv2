@@ -38,6 +38,7 @@ from actionmeshv2.representations.gaussians.hands import (
     wrist,
 )
 from actionmeshv2.representations.gaussians.matching import Camera
+from actionmeshv2.representations.gaussians.mirrored import carried, new_arms, with_arm
 from actionmeshv2.representations.gaussians.swapping import swap_hands
 from actionmeshv2.representations.gaussians.steady import (
     SHORTEST,
@@ -165,6 +166,7 @@ def follow_arms(
     cameras: Cameras,
     asset_frame: int = 0,
     painted: "list[PaintedHand] | None" = None,
+    mask: np.ndarray | None = None,
 ) -> tuple[list[Gaussians], np.ndarray, np.ndarray, list[Arm]]:
     """The same Gaussians, their arms moved as those of a body, the nodes with them, and
     which Gaussians these arms are.
@@ -177,6 +179,8 @@ def follow_arms(
         asset_frame: The frame that shows the pose of the asset, which is left as it is.
         painted: Hands of the body that take the place of those of the asset. There may be
             more Gaussians then: the new ones are the last.
+        mask: (H, W) booleans, where the picture of the asset shows this person: for an arm
+            that it does not show, and that the asset has elsewhere, to be made anew.
     """
     body = posed_surely(body, asset_frame)
     posed = frames[asset_frame]
@@ -207,6 +211,26 @@ def follow_arms(
         if wrong:
             logger.info(f"Hands of the body turned away and back: {wrong} left out")
     skin = _steady_limbs(skin, body.arms, limbs, cameras)
+    copied = np.zeros(0, int)  # the Gaussians of a new arm
+    if hands and mask is not None:
+        arm = new_arms(
+            posed,
+            skin[asset_frame],
+            body.faces,
+            body.arms,
+            links,
+            limbs,
+            hands,
+            lambda x: cameras.project(x, np.full(len(x), asset_frame)),
+            mask,
+        )
+        if arm is not None:
+            copied = arm.index
+            posed = with_arm(posed, arm)
+            frames, positions, rotations = carried(
+                arm, posed, frames, positions, rotations, trunk, asset_frame
+            )
+            solid = posed.positions[posed.opacities > SOLID].double().cpu().numpy()
     if body.bones is not None and body.parents is not None:
         frames, skin, made, fresh = swap_hands(
             frames, skin, body.faces, painted or [], asset_frame
@@ -244,6 +268,7 @@ def follow_arms(
         own = hand.weights.sum(axis=1)[ties.near[:, 0]] > 0.5
         own &= np.linalg.norm(ties.offsets[:, 0], axis=1) < CLOSE * np.ptp(solid[:, 1])
         ties.arms[own & (ties.arms > 0.3)] = 1
+    ties.arms[copied] = whole[copied]
     ties.arms[made] = 1
     out = []
     changes = []

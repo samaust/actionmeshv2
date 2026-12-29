@@ -400,6 +400,7 @@ def _animated(
                 cameras,
                 asset_frame,
                 painted,
+                np.asarray(masks[asset_frame]) if video.new_hands else None,
             )
         )
     if video.follow:
