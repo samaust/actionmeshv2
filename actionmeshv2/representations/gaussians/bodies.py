@@ -38,7 +38,12 @@ from actionmeshv2.representations.gaussians.hands import (
     wrist,
 )
 from actionmeshv2.representations.gaussians.matching import Camera
-from actionmeshv2.representations.gaussians.mirrored import carried, new_arms, with_arm
+from actionmeshv2.representations.gaussians.mirrored import (
+    carried,
+    new_arms,
+    past_elbow,
+    with_arm,
+)
 from actionmeshv2.representations.gaussians.swapping import swap_hands
 from actionmeshv2.representations.gaussians.steady import (
     SHORTEST,
@@ -72,6 +77,9 @@ COVERED, TOUCH = 0.12, 0.2
 # To reach an object: weight of the move (rather a small one), frames that it takes, and to
 # come back, and how much longer an arm may get
 RATHER, FADE, LONGER = 0.05, 5.0, 1.15
+# Of the lengths of the upper arm and the forearm: how near to the shoulder the elbow lets
+# the hand get, and how far
+LEAST, STRAIGHT = 0.35, 0.99
 GRIP = 1.0  # weight of the move of a hand, against how badly it holds the object
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
@@ -115,6 +123,7 @@ class Arm:
         longer: How many times longer it may get, to reach something.
         hidden: Whether its hand is a new one that no picture shows.
         bare: (T,) the masks of its hand, where its color tells it.
+        lower: (N,) how much they go with the forearm, from 0 to 1, if the elbow is known.
     """
 
     index: np.ndarray
@@ -124,6 +133,7 @@ class Arm:
     longer: float = LONGER
     hidden: bool = False
     bare: list[np.ndarray | None] | None = None
+    lower: np.ndarray | None = None
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -381,7 +391,12 @@ def _arms(
         nearest = ties.near[:, 0]
         index = np.flatnonzero(inside[nearest] & (ties.arms > 0))
         fingers = find_fingers(hands, skin, body.faces, nearest[index], centers[index])
-        out.append(Arm(index, ties.arms[index], hand[nearest[index]], fingers))
+        arm = Arm(index, ties.arms[index], hand[nearest[index]], fingers)
+        own = [one for one in hands if one.weights[limb].any()]
+        if own:
+            lower = past_elbow(skin, links, limb, body.arms, own[0])
+            arm.lower = lower[nearest[index]]
+        out.append(arm)
     return out
 
 
@@ -544,10 +559,70 @@ def stretch(now: np.ndarray, arm: Arm, move: np.ndarray) -> float:
     return max(float(lengths[0] / lengths[1]), 1.0)
 
 
+def _longer(
+    now: np.ndarray,
+    shoulder: np.ndarray,
+    hand: np.ndarray,
+    turn: np.ndarray,
+    longer: float,
+) -> np.ndarray:
+    """(N, 3) an arm turned about the shoulder, and made longer, not thicker."""
+    axis = (hand - shoulder) / np.linalg.norm(hand - shoulder)
+    goals = now - shoulder
+    return shoulder + (goals + (longer - 1) * np.outer(goals @ axis, axis)) @ turn.T
+
+
+def _folded(
+    now: np.ndarray,
+    arm: Arm,
+    shoulder: np.ndarray,
+    hand: np.ndarray,
+    goal: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray]]:
+    """An arm whose elbow bends or straightens for the hand to get to where turning about the
+    shoulder does not take it: (N, 3) the Gaussians, (3,) the hand, and how the upper arm and
+    the forearm turn.
+
+    Args:
+        now: (N, 3) the Gaussians, turned toward the goal.
+        hand, goal: (3,) and (3,) where the hand is, and has to be.
+    """
+    still = np.eye(3), np.eye(3)
+    ring = (arm.lower > 0.2) & (arm.lower < 0.8) & (arm.share > 0.5)
+    length, wanted = (np.linalg.norm(x - shoulder) for x in (hand, goal))
+    if ring.sum() < 10 or abs(wanted - length) < 1e-6 * length:
+        return now, hand, still
+    elbow = now[ring].mean(axis=0)
+    upper, lower = np.linalg.norm(elbow - shoulder), np.linalg.norm(hand - elbow)
+    least = max(1.1 * abs(upper - lower), LEAST * (upper + lower))
+    # Not farther than it can get, but not less than where it is.
+    least, most = min(least, length), max(STRAIGHT * (upper + lower), length)
+    wanted = np.clip(wanted, least, most)
+    way = (hand - shoulder) / length
+    side = elbow - shoulder - ((elbow - shoulder) @ way) * way
+    if np.linalg.norm(side) < 1e-3 * length:
+        side = np.array([0.0, 1.0, 0.0]) - way[1] * way  # down
+    side /= np.linalg.norm(side)
+    along = (upper**2 + wanted**2 - lower**2) / (2 * wanted)
+    off = np.sqrt(max(upper**2 - along**2, 0))
+    bent, there = shoulder + along * way + off * side, shoulder + wanted * way
+    turns = towards(elbow - shoulder, bent - shoulder), towards(
+        hand - elbow, there - bent
+    )
+    first = shoulder + (now - shoulder) @ turns[0].T
+    second = bent + (now - elbow) @ turns[1].T
+    share = arm.lower[:, None]
+    return (1 - share) * first + share * second, there, turns
+
+
 def _reached(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
     """(3,) how far a hand really goes, see ``_stretched``."""
     shoulder, hand, turn, longer = _stretched(now, arm, move)
-    return shoulder + longer * turn @ (hand - shoulder) - hand
+    there = shoulder + longer * turn @ (hand - shoulder)
+    if arm.lower is not None:
+        goals = _longer(now, shoulder, hand, turn, longer)
+        there = _folded(goals, arm, shoulder, there, hand + move)[1]
+    return there - hand
 
 
 def _swung(
@@ -567,22 +642,24 @@ def _swung(
     """
     now = points[arm.index]
     shoulder, hand, turn, longer = _stretched(now, arm, move)
-    # Longer, not thicker.
-    axis = (hand - shoulder) / np.linalg.norm(hand - shoulder)
-    goals = now - shoulder
-    goals = shoulder + (goals + (longer - 1) * np.outer(goals @ axis, axis)) @ turn.T
+    goals = _longer(now, shoulder, hand, turn, longer)
+    there = shoulder + longer * turn @ (hand - shoulder)
+    bends = np.tile(Rotation.from_matrix(turn).as_rotvec(), (len(now), 1))
+    if arm.lower is not None:
+        goals, there, (upper, lower) = _folded(goals, arm, shoulder, there, hand + move)
+        ways = [Rotation.from_matrix(x @ turn).as_rotvec() for x in (upper, lower)]
+        bends = (1 - arm.lower)[:, None] * ways[0] + arm.lower[:, None] * ways[1]
     loose = arm.share
     if arm.fingers is not None:
         # The picture shows well how the hand is turned: it stays so, but for the spin.
         whole = arm.fingers.whole
-        there = shoulder + longer * turn @ (hand - shoulder)
         own = now - hand
         if spin is not None:
             own = own @ Rotation.from_rotvec(spin).as_matrix().T
         goals += whole[:, None] * (own + there - goals)
         loose = arm.share * (1 - whole)
     goals = now + arm.share[:, None] * (goals - now)
-    turns = loose[:, None] * Rotation.from_matrix(turn).as_rotvec()
+    turns = loose[:, None] * bends
     if arm.fingers is not None and spin is not None:
         turns += (arm.share * arm.fingers.whole)[:, None] * spin
     turns = Rotation.from_rotvec(turns).as_matrix()

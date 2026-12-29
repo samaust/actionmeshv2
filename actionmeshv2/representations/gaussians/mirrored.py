@@ -37,6 +37,7 @@ SLEEVE = 0.12  # meters from the skin
 NEAREST = 4  # points of the skin that a Gaussian is tied to
 ROUNDS = 200  # to tell the points of a mesh apart
 UPPER = 0.53  # of the length of an arm: the elbow
+ELBOW = 0.08  # of it, on each side of the elbow, where it bends
 # The old arm: a piece that sticks out of the rest of the body, in meters at its start and at
 # most; that starts near the shoulder; that the picture hardly shows; and all next to it
 OUT, FAR, START, HIDDEN = 0.07, 0.15, 0.27, 0.4
@@ -47,7 +48,10 @@ EVERY, WIDE = 0.04, 0.03
 # Points of the good arm: they are at most this many times as far from the skin as others
 # within so many meters, or this far; one in so many tells
 LOOSE, ROUND, SOME = (1.8, 0.015), 0.07, 20
+PULLED = 0.008  # meters that a point may get farther from the skin
 BRIGHTER = 3.0  # or darker, times
+DENSE = 3  # Gaussians in a cell of a surface
+CRUMB = 0.02  # share of the asset in a piece that is only what is left of an arm
 
 
 def twins(faces: np.ndarray, one: np.ndarray, other: np.ndarray, count: int):
@@ -117,19 +121,43 @@ def middle_line(
     hand: Hand,
 ) -> np.ndarray:
     """(3, 3) the shoulder, the elbow and the wrist of an arm of the body."""
-    whole = hand.weights.sum(axis=1)
     wrist = _joints(rest, hand)[0]
+    away, forearm = _down_the_arm(rest, links, limb, arms, hand)
+    ends = []
+    for share in (0.05, UPPER):
+        ring = forearm[abs(away[forearm] - share) < 0.05]
+        ends.append(rest[ring].mean(axis=0))
+    return np.array([*ends, wrist])
+
+
+def past_elbow(
+    rest: np.ndarray,
+    links: sparse.csr_matrix,
+    limb: np.ndarray,
+    arms: np.ndarray,
+    hand: Hand,
+) -> np.ndarray:
+    """(V,) how much the points of the skin go with the forearm, from 0 to 1 at the hand."""
+    away, _ = _down_the_arm(rest, links, limb, arms, hand)
+    return np.clip((away - UPPER) / (2 * ELBOW) + 0.5, 0, 1)
+
+
+def _down_the_arm(
+    rest: np.ndarray,
+    links: sparse.csr_matrix,
+    limb: np.ndarray,
+    arms: np.ndarray,
+    hand: Hand,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(V,) how far the points of the skin are down an arm, from 0 at the trunk to 1 at the
+    wrist, and those of the arm without its hand."""
+    whole = hand.weights.sum(axis=1)
     a, b = links.nonzero()
     steps = np.maximum(np.linalg.norm(rest[a] - rest[b], axis=1), 1e-9)
     roads = sparse.csr_matrix((steps, (a, b)), shape=links.shape)
     away = dijkstra(roads, indices=np.flatnonzero(arms < OWN), min_only=True)
     forearm = limb[whole[limb] <= OWN]
-    length = np.quantile(away[forearm], 0.99)
-    ends = []
-    for share in (0.05, UPPER):
-        ring = forearm[abs(away[forearm] / length - share) < 0.05]
-        ends.append(rest[ring].mean(axis=0))
-    return np.array([*ends, wrist])
+    return away / np.quantile(away[forearm], 0.99), forearm
 
 
 def old_arm(
@@ -186,7 +214,7 @@ def old_arm(
         beside = _beside(centers, way) / unit
         out |= maybe & (beside < THICK)
         # What hangs on it: the elbow may be farther out.
-        left = maybe & (beyond > 1.4 * THIN) & (beside < 2 * THICK) & ~out
+        left = maybe & (beyond > 1.4 * THIN) & (beside < 3 * THICK) & ~out
         while left.any():
             rest_of_it = np.flatnonzero(left)
             near = cKDTree(centers[out]).query(centers[rest_of_it])[0]
@@ -389,6 +417,7 @@ def new_arms(
     found = np.zeros(len(centers), bool)
     found[solid] = shown(centers[solid], *pixels(centers[solid]), mask, unit)
     old = old_arm(centers, solid, found, rest, limb, lines[bad], unit)
+    old |= _crumbs(centers, solid, old, unit)
 
     # The other arm, as its mirror image and tied to the skin that is under it.
     away, near = cKDTree(under).query(centers, k=NEAREST)
@@ -414,6 +443,10 @@ def new_arms(
     places = np.einsum("nk,nki->ni", weights, places)
     turns = _orthogonal(np.einsum("nk,nkij->nij", weights, turned[near]))
 
+    # What the skin under it does not stretch alike: it hangs beside the arm.
+    skin = cKDTree(rest[wide]).query(places)[0]
+    kept = skin < away[source, 0] + PULLED * unit
+    source, places, turns = source[kept], places[kept], turns[kept]
     kept = _largest(places, unit)
     source, places, turns = source[kept], places[kept], turns[kept]
     places += _to_shoulder(
@@ -501,12 +534,38 @@ def _smooth(points: np.ndarray, away: np.ndarray, unit: float) -> np.ndarray:
     return away < np.maximum(LOOSE[0] * usual, LOOSE[1] * unit)
 
 
+def _crumbs(
+    centers: np.ndarray, solid: np.ndarray, old: np.ndarray, unit: float
+) -> np.ndarray:
+    """(N,) booleans: what is left of an old arm in small pieces next to where it was."""
+    left = np.flatnonzero(solid & ~old)
+    near = cKDTree(centers[old]).query(centers[left])[0] < THICK * unit
+    labels = _pieces(centers[left], unit, DENSE)
+    sizes = np.bincount(labels)
+    out = np.zeros(len(centers), bool)
+    # A few points may still link them to the rest.
+    out[left[near & (labels == 0)]] = True
+    for k in np.setdiff1d(labels[near], 0):
+        if sizes[k] < CRUMB * len(left):
+            out[left[labels == k]] = True
+    if out.any():
+        # And what is not solid around them.
+        out |= ~solid & (cKDTree(centers[out]).query(centers)[0] < GRID * unit)
+    return out
+
+
+def _pieces(points: np.ndarray, unit: float, dense: int = 1) -> np.ndarray:
+    """(N,) labels: the same for points that hang together; 0 for those where there are less
+    than ``dense`` of them."""
+    cells = tuple(np.floor((points - points.min(axis=0)) / (GRID * unit)).astype(int).T)
+    grid = np.zeros([c.max() + 1 for c in cells], int)
+    np.add.at(grid, cells, 1)
+    return ndimage.label(grid >= dense, np.ones((3, 3, 3)))[0][cells]
+
+
 def _largest(points: np.ndarray, unit: float) -> np.ndarray:
     """(N,) booleans: those of the largest piece."""
-    cells = tuple(np.floor((points - points.min(axis=0)) / (GRID * unit)).astype(int).T)
-    grid = np.zeros([c.max() + 1 for c in cells], bool)
-    grid[cells] = True
-    labels = ndimage.label(grid, np.ones((3, 3, 3)))[0][cells]
+    labels = _pieces(points, unit)
     return labels == np.bincount(labels).argmax()
 
 

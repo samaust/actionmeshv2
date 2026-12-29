@@ -763,6 +763,24 @@ def wrist(points: np.ndarray, fingers: Fingers) -> np.ndarray:
     return turn @ fingers.wrist + move
 
 
+def pose(
+    points: np.ndarray, fingers: Fingers
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(3,) the wrist, (4, 3) where each finger but the thumb starts, (4, 3) where it ends, and
+    (3, 3) how the palm turns from the frame of the asset, from the (N, 3) points of the arm.
+    """
+    placed = list(_all_but_thumb(points, fingers).values())
+    turn, _ = _carried(points, fingers, fingers.palm)
+    starts = np.array([bones[0][1] for bones in placed])
+    ends = np.array([points[bones[-1][0]].mean(axis=0) for bones in placed])
+    return wrist(points, fingers), starts, ends, _orthonormal(turn)
+
+
+def _orthonormal(turn: np.ndarray) -> np.ndarray:
+    """A turn without its size."""
+    return turn / np.cbrt(np.linalg.det(turn))
+
+
 def bend(
     points: np.ndarray, fingers: Fingers, turns: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:

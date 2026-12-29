@@ -29,7 +29,14 @@ from actionmeshv2.representations.gaussians.bodies import (
 from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
-from actionmeshv2.representations.gaussians.hands import bent, skin_of, wrap, wrist
+from actionmeshv2.representations.gaussians.hands import (
+    bent,
+    pose,
+    skin_of,
+    wrap,
+    wrist,
+)
+from actionmeshv2.representations.gaussians.resting import lie_on, palm_way
 from actionmeshv2.representations.gaussians.steady import slowly
 from actionmeshv2.representations.gaussians.unseen import UnseenHand, find_unseen
 from scipy.ndimage import (
@@ -65,7 +72,8 @@ RATHER = 0.02  # weight of the move of a hand, against how far it stays from the
 SHORT = 3  # frames of a contact that count half
 # A hand that lies on someone: heights that it may be off, that it slides in a frame, and
 # frames that it stays
-ON, STICKS, LONG = 0.1, 0.02, 8
+ON, STICKS, LONG = 0.2, 0.02, 8
+FOREARM = 0.12  # heights from the hand
 # Gaussians that show where a hand is, and where someone is under one
 HANDFUL, SOME = 500, 20_000
 ROUNDS = 5  # of looks at the hands, to place someone
@@ -77,6 +85,9 @@ HOLDING = (
     40.0  # degrees that the fingers of a hand that holds another one are bent, at least
 )
 AROUND_IT = np.radians(24)  # how much more it bends at each joint around a hidden one
+# Share of a hand that a picture shows at least, to tell what it touches; and how close to it
+# in a picture, in sizes of the hand, something hides it
+SHOWN, CLOSE = 0.15, 0.1
 REACHES = 0.2  # share of these where a finger reaches the other hand, to close on it
 # Frames of the shortest change of how a hand is moved to touch; weight of the other frames
 LINGER, APART = 7.0, 0.02
@@ -271,12 +282,12 @@ def join_hands(
     # The other hands may lie on the body, which does not move for them.
     for k in range(2):
         person, other = people[k], people[1 - k]
-        moves[k][:] = np.nan
+        moves[k][:], spins[k][:] = np.nan, 0
         for arm in _with_a_hand(person):
             for run, ways in _rests(person, other, arm, ~joined[k][arm], height):
                 arms = (arm, None) if k == 0 else (None, arm)
                 contacts.append(Contact(arms, (int(run[0]), int(run[-1]))))
-                moves[k][arm, run] = ways
+                moves[k][arm, run] = _lying(person, other, arm, run, ways, height)
     for k in range(2):
         people[k] = _with_hands(people[k], moves[k], told, joined[k])
     contacts.sort(key=lambda contact: contact.frames)
@@ -732,13 +743,7 @@ def _rests(
     """
     count, cameras = len(person.frames), person.cameras
     moves = np.full((count, 3), np.nan)
-    hands = np.unique(
-        np.concatenate([np.zeros(0, int), *(a.index[a.hand] for a in other.arms)])
-    )
-    solid = (other.frames[0].opacities > SOLID).cpu().numpy()
-    solid[hands] = False
-    index = np.flatnonzero(solid)
-    index = index[:: max(1, len(index) // SOME)]
+    index = _body_of(other, height)
     middles, spots = np.empty((count, 3)), np.empty((count, len(index), 3))
     for t in range(count):
         hand, body = _hand(person, arm, t), _points(other.frames[t])[index]
@@ -757,7 +762,7 @@ def _rests(
         inside = (x >= 0) & (y >= 0) & (x < mask.shape[1]) & (y < mask.shape[0])
         behind = inside.any() and mask[y[inside], x[inside]].mean() > 0.5
         ray = _ray(cameras, middles[t], t)
-        steps = np.linspace(-ON, ON, 25) * height
+        steps = np.linspace(-ON, ON, 49) * height
         gaps, _ = cKDTree(body[under]).query(hand[None] + steps[:, None, None] * ray)
         cost = (np.quantile(gaps, TOUCH, axis=1) / height) ** 2
         cost += RATHER * (steps / height) ** 2
@@ -782,10 +787,71 @@ def _rests(
     for run in _runs(slow & np.isfinite(moves[:, 0])):
         if len(run) < LONG or not free[run].all():
             continue
+        # Next to the start or the end of the video, it lies there from or up to it.
+        first = 0 if run[0] < LONG and free[: run[0]].all() else run[0]
+        last = (
+            count - 1 if count - run[-1] <= LONG and free[run[-1] :].all() else run[-1]
+        )
+        run = np.arange(first, last + 1)
         known = np.isfinite(moves[run, 0])
         ways = [np.interp(run, run[known], moves[run, i][known]) for i in range(3)]
         out.append((run, median_filter(np.stack(ways, 1), (5, 1), mode="nearest")))
     return out
+
+
+def _lying(
+    person: Person,
+    other: Person,
+    arm: int,
+    run: np.ndarray,
+    moves: np.ndarray,
+    height: float,
+) -> np.ndarray:
+    """(R, 3) the moves of a hand for it to lie on the skin of the other person, not in it.
+
+    Args:
+        run, moves: See ``_rests``, whose moves only go to about where it touches.
+    """
+    limb = person.arms[arm]
+    if limb.fingers is None:
+        return moves
+    solid = _solid_ones(other.frames[0])
+    points = [_points(person.frames[t])[limb.index] for t in run]
+    ways = palm_way(
+        *(np.stack(x) for x in zip(*(pose(p, limb.fingers) for p in points)))
+    )
+    skins, outs = zip(*(skin_of(p, limb.fingers) for p in points))
+    surfaces = [_points(other.frames[t])[solid] for t in run]
+    sight = [_ray(person.cameras, x.mean(axis=0), t) for x, t in zip(skins, run)]
+    # The hand is not quite where the picture has it yet: some of it is enough.
+    shown = median_filter(_shares_shown(person, arm), 5, mode="nearest")[run]
+    shown = np.clip(shown / SHOWN, 0, 1)
+
+    def drawn(n: int, places: np.ndarray) -> np.ndarray:
+        mask = person.masks[run[n]]
+        pixels, _ = person.cameras.project(places, np.full(len(places), run[n]))
+        x, y = np.round(pixels).astype(int).T
+        x, y = np.clip(x, 0, mask.shape[1] - 1), np.clip(y, 0, mask.shape[0] - 1)
+        return mask[y, x]
+
+    return lie_on(
+        skins, outs, ways, surfaces, np.stack(sight), shown, drawn, height / 1.7
+    )
+
+
+def _body_of(other: Person, height: float) -> np.ndarray:
+    """Some Gaussians of the body and the upper arms of someone: a hand does not stay on a
+    forearm, which moves too much."""
+    solid = _solid_ones(other.frames[0])
+    posed = _points(other.frames[other.asset_frame])
+    for limb in other.arms:
+        solid[limb.index[limb.hand]] = False
+        if limb.hand.any():
+            points = posed[limb.index]
+            away = cKDTree(points[limb.hand]).query(points)[0]
+            solid[limb.index[away < FOREARM * height]] = False
+    index = np.flatnonzero(solid)
+    return index[:: max(1, len(index) // SOME)]
 
 
 def _gap(
@@ -844,7 +910,43 @@ def _runs(meets: np.ndarray) -> list[np.ndarray]:
 
 
 def _pairs(first: Person, second: Person) -> list[tuple[int, int]]:
-    return [(a, b) for a in _with_a_hand(first) for b in _with_a_hand(second)]
+    """The hands of two people that may touch each other as far as the pictures tell: not two
+    that something hides both, most of the time."""
+    shares = [
+        {arm: _shares_shown(person, arm) for arm in _with_a_hand(person)}
+        for person in (first, second)
+    ]
+    return [
+        (a, b)
+        for a, one in shares[0].items()
+        for b, other in shares[1].items()
+        if np.median(np.maximum(one, other)) > SHOWN
+    ]
+
+
+def _shares_shown(person: Person, arm: int) -> np.ndarray:
+    """(T,) how much of a hand each picture shows: what is in the mask of the person, and not
+    behind the rest of this person."""
+    cameras, out = person.cameras, np.zeros(len(person.frames))
+    solid = _solid_ones(person.frames[0])
+    solid[person.arms[arm].index] = False
+    others = np.flatnonzero(solid)
+    others = others[:: max(1, len(others) // SOME)]
+    for t in range(len(out)):
+        hand, body = _hand(person, arm, t), _points(person.frames[t])[others]
+        if not len(hand):
+            continue
+        pixels, depths = cameras.project(hand, np.full(len(hand), t))
+        around, deep = cameras.project(body, np.full(len(body), t))
+        x, y = np.round(pixels).astype(int).T
+        mask = person.masks[t]
+        inside = (x >= 0) & (y >= 0) & (x < mask.shape[1]) & (y < mask.shape[0])
+        size = np.ptp(pixels, axis=0).max()
+        away, near = cKDTree(around).query(pixels, k=TIES)
+        front = np.where(away < CLOSE * size, deep[near], np.inf).min(axis=1)
+        inside &= depths < front
+        out[t] = mask[y[inside], x[inside]].sum() / len(hand)
+    return out
 
 
 def _known(person: Person, arm: int) -> bool:

@@ -165,7 +165,8 @@ orientation, place and size.
   the share of each vertex that is an arm (from the skinning weights), `focals` (T,) and `center` (2,) in
   pixels. Any model with a fixed mesh does, e.g.
   [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body). Such a model does not know how far the
-  object is, so the arm is then turned at the shoulder until the hand touches the object it holds. The
+  object is, so the arm is then turned at the shoulder, and bent at the elbow if this is not enough, until
+  the hand touches the object it holds. The
   trunk, the head and the legs keep the motion of ActionMeshV2.
 - **Fingers.** Two more fields in this file pose them one by one: `bones` (V,), the bone that each vertex
   goes with the most (the largest of its skinning weights), and `parents` (J,), the bone that each bone
@@ -178,7 +179,11 @@ orientation, place and size.
   shows is painted as what is next to it on the same side, the palm or the back, on this hand, the forearm or the other
   hand. They start at the wrist, or where the arm of the splat ends, up to 16 cm before it, also if this arm is open at the
   back. A hand of the splat stays if it holds something, or if no picture shows the hand and nothing is in front of it (it
-  may be in a pocket). An arm that the splat does not have gets none. Rings and nails get blurred. `--keep_hands` keeps all those of the splat.
+  may be in a pocket). Rings and nails get blurred. `--keep_hands` keeps all those of the splat.
+- **New arms.** Where another person hides an arm in the picture that the splat is made from, the splat has a stump, or an
+  arm that goes elsewhere. If the end of the forearm is 6.5 cm or more from that of the body, and the picture does not show
+  it, the other arm takes its place, as in a mirror, with its colors. Nothing tells whether both sleeves are the same, and
+  some of the old arm may stay deep in the armpit.
 - **Closed hands.** SAM 3D Body looks closely at a hand only if it takes 64 pixels in the picture or more, and a few checks
   agree. Otherwise it only guesses: half open, whatever the video shows. So give it large pictures (enlarge them, the numbers
   below are with 3840 pixels wide ones), and tell in the file which hands it looked at: `sure` (T, J) booleans, by bone
@@ -186,6 +191,9 @@ orientation, place and size.
   the sure frames around, without jumps. Without `sure`, all frames are as good.
 - **A hand out of a sleeve** is found by its color in the pictures, as the outline of the person does not tell where it is in
   front of the clothes: to paint it, and to place it when it touches another one.
+- **A hand that lies on the other person** is put on their skin, its palm to it, and not through it. How far a hand is cannot
+  be told well from the picture, but whether it is seen can: a hand that the video shows is in front of the other person, one
+  that it does not show is behind. Where a hand is hidden, this is a guess, a plausible one at best.
 - **No trembling.** A model of the body sees one picture at a time, and is a bit wrong in another way in each; so is the
   correction of the motion with the video. The arms are replaced by the motion with the least jerk that stays close to
   what was told, more where they are slow, less where they are really fast, as when two hands clap. The corrections,
