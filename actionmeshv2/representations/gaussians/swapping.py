@@ -26,6 +26,9 @@ SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 # skin may be from it; and how thick it is at most, with a sleeve
 RING, LONGEST, ASTRAY = (0.005, 0.045), 0.16, 0.12
 LOST, THICK, SIDES = 0.02, 0.06, 12
+# An arm may be open where no picture showed it: how many sides it has at least, if nothing
+# else is around it, up to this many times its thickness
+OPEN, ALONE = 7, 1.4
 # An old hand: what is this close to that of the body, and what hangs on it by such steps
 LEFT, APART, FARTHEST = 0.03, 0.012, 0.15
 # How far from the end the new hand is made as thick as the arm, and of its color; the share
@@ -84,7 +87,9 @@ def swap_hands(
     posed = frames[asset_frame]
     centers = posed.positions.double().cpu().numpy()
     solid = (posed.opacities > SOLID).cpu().numpy()
-    unit = np.ptp(centers[solid, 1]) / 1.7
+    # The asset may be only a part of the person: the body is a whole one.
+    height = max(np.ptp(centers[solid, 1]), np.ptp(skin[asset_frame][:, 1]))
+    unit = height / 1.7
     skin, new = skin.copy(), np.zeros(len(centers), bool)
     sets, hands = [], []
     for one in painted:
@@ -164,7 +169,9 @@ def _end_of(
     for cut in np.arange(0, LONGEST, 0.02) * unit:
         ring = forearm & (before > cut + RING[0] * unit)
         ring &= before < cut + RING[1] * unit
-        found = _tube(rest[ring], along, points, unit) if ring.sum() > 10 else None
+        found = None
+        if ring.sum() > 10:
+            found = _tube(rest[ring], along, points, centers[solid], unit)
         if found is not None:
             break
     else:
@@ -201,7 +208,11 @@ def _end_of(
 
 
 def _tube(
-    ring: np.ndarray, along: np.ndarray, points: np.ndarray, unit: float
+    ring: np.ndarray,
+    along: np.ndarray,
+    points: np.ndarray,
+    every: np.ndarray,
+    unit: float,
 ) -> np.ndarray | None:
     """(3,) how to move a ring of the skin of a forearm, across it, to be around that of an
     asset. None if this has no arm there.
@@ -209,11 +220,13 @@ def _tube(
     Args:
         ring: (R, 3) the skin.
         along: (3,) the way of the arm.
-        points: (N, 3) the asset.
+        points: (N, 3) what may be the arm of the asset.
+        every: (M, 3) the whole asset.
     """
     middle = ring.mean(axis=0)
-    beside = abs((points - middle) @ along)
-    points = points[beside < 1.5 * abs((ring - middle) @ along).max()]
+    reach = 1.5 * abs((ring - middle) @ along).max()
+    points = points[abs((points - middle) @ along) < reach]
+    every = every[abs((every - middle) @ along) < reach]
     if len(points) < SIDES:
         return None
     tree = cKDTree(points)
@@ -227,14 +240,18 @@ def _tube(
             change = trust @ (points[index] - ring - shift) / trust.sum()
             shift = shift + change - (change @ along) * along
         off = np.median(tree.query(ring + shift)[0])
-        # All around it, or it is only beside something.
+        # All around it, or it is only beside something. Half of it is enough when there is
+        # nothing else that this could be.
         around = (points - middle - shift) @ a.T
         around = around[np.linalg.norm(around, axis=1) < THICK * unit]
+        far = np.linalg.norm((every - middle - shift) @ a.T, axis=1) / (THICK * unit)
+        alone = ((far > 1) & (far < ALONE)).sum() < 0.05 * (far < 1).sum()
         parts = np.arctan2(*around.T) / (2 * np.pi) * SIDES
         full = np.bincount(np.floor(parts).astype(int) % SIDES, minlength=SIDES)
         cost = off + 0.1 * np.linalg.norm(shift)
         few = np.clip(len(around) // (8 * SIDES), 1, 3)
-        if off < LOST * unit and (full >= few).sum() >= SIDES - 1 and cost < least:
+        sides = OPEN if alone else SIDES - 1
+        if off < LOST * unit and (full >= few).sum() >= sides and cost < least:
             best, least = shift, cost
     return best
 
