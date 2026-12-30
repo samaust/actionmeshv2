@@ -16,8 +16,14 @@ import time
 import numpy as np
 from actionmeshv2.pipeline import ActionMeshV2
 from actionmeshv2.representations.gaussians.representation import GaussiansConfig
-from actionmeshv2.scene import animate_scene, load_object, SceneObject
-from actionmeshv2.video import load_frames
+from actionmeshv2.scene import _masked, animate_scene, load_object, SceneObject
+from actionmeshv2.video import load_frames, preprocess_frames
+
+
+def _some(asset) -> np.ndarray:
+    """Which Gaussians are measured, the same ones each time."""
+    solid = (asset.opacities > 0.1).nonzero()[:, 0].cpu().numpy()
+    return np.random.default_rng(0).permutation(solid)[:30000]
 
 
 def main() -> None:
@@ -28,6 +34,11 @@ def main() -> None:
     parser.add_argument("--names", nargs="+", required=True)
     parser.add_argument("--seeds", nargs="+", type=int, default=[0])
     parser.add_argument("--low_vram", action="store_true")
+    parser.add_argument(
+        "--motion_only",
+        action="store_true",
+        help="Stop after ActionMeshV2: OUTPUT/NAME_SEED.npz has no correction, no ball",
+    )
     args = parser.parse_args()
     os.makedirs(args.output, exist_ok=True)
     amv2 = ActionMeshV2.from_pretrained(
@@ -62,6 +73,18 @@ def main() -> None:
             start = time.perf_counter()
             amv2.config.seed = seed
             alone.clear()
+            if args.motion_only:
+                frames = load_frames(f"{args.throw}/videos/{name}")
+                masks = masks_of(name, "person")
+                crops = [_masked(f, m) for f, m in zip(frames, masks, strict=True)]
+                crops = preprocess_frames(crops, lambda frame: frame)
+                moved = amv2.animate(crops, f"{args.throw}/person.ply").frames
+                first = moved[0]
+                solid = _some(first)
+                positions = [f.positions.cpu().numpy()[solid] for f in moved]
+                np.savez(path, alone=np.array(positions))
+                print(name, seed, f"{time.perf_counter() - start:.0f} s", flush=True)
+                continue
             item = SceneObject("ball", ball, masks_of(name, "ball"))
             try:
                 scene = animate_scene(
@@ -76,8 +99,7 @@ def main() -> None:
                 print(name, seed, "failed:", error, flush=True)
                 continue
             first = scene.main.frames[0]
-            solid = (first.opacities > 0.1).nonzero()[:, 0].cpu().numpy()
-            solid = np.random.default_rng(0).permutation(solid)[:30000]
+            solid = _some(first)
             track = scene.tracks[0]
             np.savez(
                 path,

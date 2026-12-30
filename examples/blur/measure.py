@@ -127,6 +127,8 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                 continue
             run, data = file[:-4], np.load(f"{folder}/{file}")
             rest = data["alone"][0].astype(float)
+            if matrix is None and "view" not in data:
+                raise ValueError("start with a scene that has a camera")
             if matrix is None:  # the same asset in all: placed once
                 matrix = _to_world(data["view"], truth, rest)
                 here = rest @ matrix[:3, :3].T + matrix[:3, 3]
@@ -136,6 +138,8 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                 true = verts[:, near[kept]]
             row = {}
             for stage in ("alone", "corrected"):
+                if stage not in data:
+                    continue
                 moves = data[stage][:, kept] @ matrix[:3, :3].T + matrix[:3, 3]
                 errors = 100 * np.linalg.norm(moves - true, axis=2)
                 row[f"{stage}_all_cm"] = errors.mean()
@@ -147,6 +151,10 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                     off = moves[:, mine].mean(1) - true[:, mine].mean(1)
                     shake = np.linalg.norm(np.diff(off, 2, axis=0), axis=1)
                     row[f"{stage}_{part}_shake_cm"] = 100 * shake.mean()
+            if "ball" not in data:
+                rows[run] = {k: round(float(v), 3) for k, v in row.items()}
+                print(run, rows[run], flush=True)
+                continue
             place = data["ball"]
             at = place[:, :3, :3] @ data["middle"] + place[:, :3, 3]
             at = at @ matrix[:3, :3].T + matrix[:3, 3]
