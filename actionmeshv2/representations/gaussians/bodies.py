@@ -90,6 +90,8 @@ LEAST, STRAIGHT = 0.35, 0.99
 # the seam the skin of the new part goes with that of the old one, where the elbow folds it
 BENDING, FOLLOWS, FEWEST, SEAM = 0.12, 0.35, 60, 0.25
 GRIP = 1.0  # weight of the move of a hand, against how badly it holds the object
+# Gaussians of a hand at least; where its palm is, from its middle (0) to its end (1)
+FEW, PALM = 20, 0.9
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
 
@@ -533,6 +535,77 @@ def reach(
     return out
 
 
+def hand_places(
+    frames: list[Gaussians], arms: list[Arm]
+) -> tuple[list[Arm], np.ndarray]:
+    """The arms that have a hand, and (K, T, 3) where its palm is: past the middle of what
+    is known of it, away from the elbow, as the end of an arm is often missing."""
+    solid = (frames[0].opacities > SOLID).cpu().numpy()
+    points = [f.positions.double().cpu().numpy() for f in frames]
+    kept, places = [], []
+    for arm in arms:
+        own = solid[arm.index] & (arm.share > 0.5)
+        hand = own & arm.hand
+        if hand.sum() < FEW:  # it has no hand: the end of it
+            root = solid[arm.index] & (arm.share < 0.9)
+            if own.sum() < 10 * FEW or not root.any():
+                continue
+            root = np.median(
+                [x[arm.index[root]].mean(axis=0) for x in points[:1]], axis=0
+            )
+            away = np.linalg.norm(points[0][arm.index] - root, axis=1)
+            hand = own & (away > np.quantile(away[own], 0.9))
+        # The forearm: what is the closest to the hand, and not of it.
+        middle = points[0][arm.index[hand]].mean(axis=0)
+        away = np.linalg.norm(points[0][arm.index] - middle, axis=1)
+        size = np.quantile(away[hand], 0.9)
+        near = own & ~hand & (away > size) & (away < 2.5 * size)
+        if not near.any():
+            near = hand
+        hand, near = arm.index[hand], arm.index[near]
+        line = []
+        for x in points:
+            center, before = x[hand].mean(axis=0), x[near].mean(axis=0)
+            way = (center - before) / max(np.linalg.norm(center - before), 1e-9)
+            line.append(
+                center + PALM * np.quantile((x[hand] - center) @ way, 0.9) * way
+            )
+        kept.append(arm)
+        places.append(np.array(line))
+    return kept, np.array(places).reshape(len(kept), len(frames), 3)
+
+
+def grasp(
+    frames: list[Gaussians], arms: list[Arm], palms: np.ndarray, grips: np.ndarray
+) -> list[Gaussians]:
+    """The same Gaussians, the arms turned about the shoulders for the hands to be where
+    they hold a stick.
+
+    Args:
+        arms, palms: See ``hand_places``.
+        grips: (K, T, 3) where each hand holds it, NaN where it does not.
+    """
+    out, told = list(frames), []
+    for arm, palm, grip in zip(arms, palms, grips, strict=True):
+        known = np.flatnonzero(np.isfinite(grip[:, 0]))
+        if not len(known):
+            continue
+        before, after, parts = _fades(len(frames), known)
+        values = np.stack([(grip - palm)[known[x]] for x in (before, after)])
+        total = (parts[..., None] * values).sum(axis=0)
+        for t in np.flatnonzero(total.any(axis=1)):
+            points = out[t].positions.double().cpu().numpy()
+            out[t] = _swung(out[t], points, arm, total[t])
+        told.append(np.linalg.norm(total[known], axis=1))
+    if told:
+        moved = np.concatenate(told)
+        logger.info(
+            f"Hands moved by {np.mean(moved):.3f} on average to hold the stick, "
+            f"{np.max(moved):.3f} at most"
+        )
+    return out
+
+
 def _fades(count: int, known: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """How a move that is known at (K,) frames goes on in all of them: slowly to it before,
     and back after. (T,) and (T,) which of these frames come before and after each, and
@@ -621,8 +694,9 @@ def _folded(
     along = (upper**2 + wanted**2 - lower**2) / (2 * wanted)
     off = np.sqrt(max(upper**2 - along**2, 0))
     bent, there = shoulder + along * way + off * side, shoulder + wanted * way
-    turns = towards(elbow - shoulder, bent - shoulder), towards(
-        hand - elbow, there - bent
+    turns = (
+        towards(elbow - shoulder, bent - shoulder),
+        towards(hand - elbow, there - bent),
     )
     first = shoulder + (now - shoulder) @ turns[0].T
     second = bent + (now - elbow) @ turns[1].T

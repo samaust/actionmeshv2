@@ -26,6 +26,8 @@ from actionmeshv2.representations.gaussians.bodies import (
     Arm,
     BodyMotion,
     follow_arms,
+    grasp,
+    hand_places,
     in_one_piece,
     posed_surely,
     reach,
@@ -54,7 +56,14 @@ from actionmeshv2.representations.gaussians.partners import (
 )
 from actionmeshv2.representations.gaussians.representation import GaussiansAnimation
 from actionmeshv2.representations.gaussians.tilt import set_level, tilt_of
-from actionmeshv2.representations.gaussians.tracking import is_ball, Track, track_object
+from actionmeshv2.representations.gaussians.tracking import (
+    hit_by,
+    is_ball,
+    stick_of,
+    Track,
+    track_object,
+    track_stick,
+)
 from actionmeshv2.video import on_white, preprocess_frames
 from PIL import Image
 from scipy.spatial.transform import Rotation
@@ -305,8 +314,14 @@ def animate_scene(
             contacts,
         )
     main = animation.frames[0].to(device)
-    tracks = []
-    for item in objects:
+    # A stick goes with the hands, and what a ball tells of the video helps to follow it.
+    palms = hand_places(animation.frames, arms) if arms else ([], np.zeros((0, 0, 3)))
+    sticks = [
+        bool(palms[0]) and stick_of(item.gaussians) is not None for item in objects
+    ]
+    found: dict[int, Track] = {}
+    for k in sorted(range(len(objects)), key=lambda k: sticks[k]):
+        item = objects[k]
         gaussians = item.gaussians.to(device)
         pictures = [_masked(f, m) for f, m in zip(frames, item.masks, strict=True)]
         # All the others may hide it.
@@ -321,19 +336,30 @@ def animate_scene(
                 f"{item.name}: {len(placed.rivals) + 1} rotations match the first frame "
                 "about as well, the one kept may be wrong"
             )
-        tracks.append(
-            track_object(
-                gaussians, placed.matrix, pictures, cameras, animation.frames, hidden
-            )
-        )
-        if tilt is None and tracks[-1].up[1] < 1:
-            found = tilt_of(cameras[asset_frame], tracks[-1].up)
+        known = placed.matrix, pictures, cameras, animation.frames, hidden
+        if sticks[k]:
+            free = [x for x in found.values() if not x.held.all() and x.grips is None]
+            found[k] = track_stick(gaussians, *known, palms[1], next(iter(free), None))
+            continue
+        found[k] = track_object(gaussians, *known)
+        if tilt is None and found[k].up[1] < 1:
+            angle = tilt_of(cameras[asset_frame], found[k].up)
             logger.info(
-                f"{item.name}: its bounces tell that the camera looks {found:.0f} degrees "
+                f"{item.name}: its bounces tell that the camera looks {angle:.0f} degrees "
                 f"above the horizon at frame {asset_frame} (tilt, --camera_tilt)"
             )
         if arms:
-            _reach(animation, arms, gaussians, tracks[-1], cameras, masks)
+            _reach(animation, arms, gaussians, found[k], cameras, masks)
+    tracks = [found[k] for k in range(len(objects))]
+    held = [(item.gaussians, x) for item, x in zip(objects, tracks, strict=True)]
+    with_grips = [one for one in held if one[1].grips is not None]
+    for gaussians, track in held:
+        if track.grips is None and with_grips and not track.held.all():
+            hit_by(gaussians, track, with_grips, cameras)
+    for _, track in with_grips:
+        before = animation.frames
+        animation.frames = grasp(before, *palms, track.grips)
+        _nodes_with(animation, before)
     return Scene(name, animation, objects, tracks, cameras, size, asset_frame)
 
 

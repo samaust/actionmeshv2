@@ -27,10 +27,12 @@ from actionmeshv2.representations.gaussians.bounces import (
     Phases,
     Seen,
 )
-from actionmeshv2.representations.gaussians.cameras import Cameras
+from actionmeshv2.representations.gaussians.cameras import Cameras, towards
 from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.matching import Matcher, MEDIUM
+from actionmeshv2.representations.gaussians.mirrored import SH_C0
 from actionmeshv2.representations.gaussians.pace import frame_times, with_missing
+from actionmeshv2.representations.gaussians.sticks import follow_stick, Stick, strike
 from PIL import Image
 from scipy.ndimage import median_filter
 from scipy.optimize import least_squares
@@ -40,6 +42,7 @@ from scipy.spatial.transform import Rotation
 logger = logging.getLogger("actionmeshv2")
 
 AROUND = 5_000  # points of the others, to tell what is close to the object
+SURFACE = 6_000  # points of the others, to tell what is in front of a stick
 MIN_SEEN = 0.25  # of the object, for a frame to tell where it is
 # Of the square of its longest dimension, what a compact object fills in a picture; a thin
 # one, less broad than this part of its length, fills less
@@ -99,6 +102,9 @@ class Track:
             frames that are missing from the video, see ``pace``).
         covered: (T,) the part of it that the others hide in the pictures.
         up: (3,) the normal of the ground, if it bounces.
+        times: (T,) the frames of the original video, if some are missing from this one.
+        grips: Where the hands hold it, if it is a stick: (K, T, 3) places, NaN where they
+            do not.
     """
 
     matrices: np.ndarray
@@ -109,6 +115,8 @@ class Track:
     gravity: float
     covered: np.ndarray
     up: np.ndarray
+    times: np.ndarray
+    grips: np.ndarray | None = None
 
 
 @dataclass
@@ -230,8 +238,124 @@ def track_object(
         )
     held = phases.held
     return Track(
-        matrices[times], released, held, bounces, seen, gravity, covered[times], up
+        matrices[times],
+        released,
+        held,
+        bounces,
+        seen,
+        gravity,
+        covered[times],
+        up,
+        times,
     )
+
+
+def stick_of(gaussians: Gaussians, scale: float = 1.0) -> Stick | None:
+    """An object as a stick, None if it is not one."""
+    solid = gaussians.opacities >= 0.1
+    colors = (gaussians.colors[solid, 0] * SH_C0 + 0.5).clamp(0, 1) * 255
+    points = gaussians.positions[solid].double().cpu().numpy()
+    stick = Stick.of(points, colors.double().cpu().numpy())
+    return stick.scaled(scale) if stick is not None else None
+
+
+def track_stick(
+    gaussians: Gaussians,
+    matrix: np.ndarray,
+    frames: list[Image.Image],
+    cameras: Cameras,
+    others: list[Gaussians],
+    hidden: list[np.ndarray],
+    hands: np.ndarray,
+    others_track: Track | None,
+) -> Track:
+    """The motion of a stick that hands hold in the first frame. See ``track_object``.
+
+    Args:
+        hands: (K, T, 3) the middles of the hands.
+        others_track: That of a ball of the same video, that tells the fall and the frames
+            that are missing.
+    """
+    scale = float(np.linalg.norm(matrix[:3, 0]))
+    stick = stick_of(gaussians, scale)
+    assert stick is not None
+    pictures = [np.asarray(x) for x in frames]
+    if others_track is not None:
+        times, fall = others_track.times, others_track.gravity or None
+    else:
+        middles = np.full((len(frames), 2), np.nan)
+        for t, picture in enumerate(pictures):
+            rows, columns = np.nonzero(picture[..., 3] > 127)
+            if len(rows):
+                middles[t] = columns.mean(), rows.mean()
+        times, fall = frame_times(middles), None
+    solid = (others[0].opacities >= 0.5).cpu()
+    points = [x.positions.cpu()[solid].double().numpy() for x in others]
+    some = np.random.default_rng(0).permutation(len(points[0]))[:SURFACE]
+    ground = _ground(others)
+    height = float(np.median([np.quantile(x[:, 1], 0.998) for x in points])) - ground
+    swing = follow_stick(
+        stick,
+        pictures,
+        hidden,
+        cameras,
+        hands,
+        [x[some] for x in points],
+        ground,
+        times,
+        fall,
+        height,
+    )
+    # It is round: it does not roll more than it has to.
+    before = matrix[:3, :3] / scale
+    matrices = np.tile(np.eye(4), (len(frames), 1, 1))
+    for t, axis in enumerate(swing.axes):
+        before = towards(before @ stick.axis, axis) @ before
+        matrices[t, :3, :3] = scale * before
+        matrices[t, :3, 3] = swing.ends[t] - scale * before @ stick.end
+    grips = swing.ends + swing.grips[:, None, None] * swing.axes
+    grips[~swing.holding] = np.nan
+    held = np.arange(len(frames)) <= swing.released
+    bounces = [float(swing.landed)] if swing.landed < len(frames) else []
+    return Track(
+        matrices,
+        swing.released,
+        held,
+        bounces,
+        swing.seen,
+        swing.fall,
+        np.zeros(len(frames)),
+        np.array([0.0, 1.0, 0.0]),
+        times,
+        grips,
+    )
+
+
+def hit_by(
+    ball: Gaussians, track: Track, sticks: list[tuple], cameras: Cameras
+) -> None:
+    """Take, in place, a ball to the stick that hits it, if one does: see ``strike``.
+
+    Args:
+        sticks: The Gaussians and the track of each.
+    """
+    solid = ball.positions[ball.opacities >= 0.1].double().cpu().numpy()
+    low, high = np.quantile(solid, [0.002, 0.998], axis=0)
+    turns, shifts = track.matrices[:, :3, :3], track.matrices[:, :3, 3]
+    places = turns @ ((low + high) / 2) + shifts
+    radius = float((high - low).mean() / 2 * np.linalg.norm(turns[0, :, 0]))
+    for gaussians, other in sticks:
+        stick = stick_of(gaussians, float(np.linalg.norm(other.matrices[0, :3, 0])))
+        assert stick is not None
+        axes = other.matrices[:, :3, :3] @ stick.axis
+        axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+        ends = other.matrices[:, :3, :3] @ stick.end + other.matrices[:, :3, 3]
+        found = strike(
+            places, radius, track.seen, track.times, stick, ends, axes, cameras
+        )
+        if found is not None:
+            shifts += found[0] - places
+            return
 
 
 def _told(phases: Phases) -> str:
