@@ -46,6 +46,7 @@ def main() -> None:
         return animation
 
     amv2.animate = kept
+
     def masks_of(name: str, subject: str) -> list[np.ndarray]:
         folder = f"{args.masks}/{name}/{subject}"
         return [np.asarray(m)[..., 0] > 127 for m in load_frames(folder)]
