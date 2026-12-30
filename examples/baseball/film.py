@@ -26,8 +26,9 @@ for t in range(T):
     ang=np.degrees(np.arccos(min(1,abs(a(p)@a(q)))));im=np.zeros((H,W),bool);i=q.round().astype(int);i=i[(i>=0).all(1)&(i[:,0]<W)&(i[:,1]<H)];im[i[:,1],i[:,0]]=1
     bad.append((t,int(np.linalg.norm(p.mean(0)-q.mean(0))),int(ang),round(float((im&v).sum()/max(1,(im|v).sum())),2)))
 print('bat: frame, middle off px, angle off deg, overlap',bad)
-bb=M['ball'][:,:3,3];e=[]
-for t in range(T):
+if 'ball' in M:bb=M['ball'][:,:3,3]
+e=[]
+for t in range(T if 'ball' in M else 0):
     b=D.get(str(t));p=px(bb[t][None],t)[0];g=KD(pos('bat',t)*m).query(bb[t]*m)[0]-.0367
     dep=(VV[t][:3,:3]@bb[t]+VV[t][:3,3])[2]*m
     if t<35 or t%10==0:e.append((t,int(np.linalg.norm(p-b[:2])) if b else None,round(float(dep),2),round(float(g),2)))
