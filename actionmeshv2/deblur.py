@@ -95,12 +95,13 @@ class RawMoment:
         folder: Clone of its repository, with ``weights/`` and ``pretrained_models/`` as its
             README tells.
         size: Side of the squares that it restores: 512 or 1024, each has its weights.
-        steps: Of the sampler. 40 in the paper; 5 to 10 are about as good there.
-        device: Where it runs. It takes 20 GB or so.
+        steps: Of the sampler. More look sharper, and are further from the truth (see
+            examples/blur/README.md): 5, not the 40 of the paper.
+        device: Where it runs. It takes 30 GB with squares of 1024 pixels.
     """
 
     def __init__(
-        self, folder: str, size: int = 1024, steps: int = 10, device: str = "cuda"
+        self, folder: str, size: int = 1024, steps: int = 5, device: str = "cuda"
     ):
         from rawmoment.models import build_stage2
         from rawmoment.utils import read_config

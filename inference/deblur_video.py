@@ -4,7 +4,8 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""A copy of a video without its motion blur, with RawMoment (experimental, see README).
+"""A copy of a video without its motion blur, with RawMoment (experimental, see
+examples/blur/README.md).
 
     python inference/deblur_video.py --input video.mp4 --masks masks/character \\
         --rawmoment ../rawmoment --output frames_sharp
@@ -60,11 +61,12 @@ def main() -> None:
         "--rawmoment", required=True, help="Clone of RawMoment, with its weights"
     )
     parser.add_argument("--size", type=int, choices=(512, 1024), default=1024)
-    parser.add_argument("--steps", type=int, default=10, help="Of its sampler")
+    parser.add_argument("--steps", type=int, default=5, help="Of its sampler")
     parser.add_argument(
         "--everywhere",
         action="store_true",
-        help="Also what does not move (default: only what the shutter blurs)",
+        help="Also what does not move (default: only what the shutter blurs); needed for "
+        "small things that are fast, such as a ball that was thrown",
     )
     parser.add_argument(
         "--shutter",

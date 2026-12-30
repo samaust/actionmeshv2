@@ -116,7 +116,7 @@ def main() -> None:
     parser.add_argument("--names", nargs="+", required=True)
     parser.add_argument("--rawmoment")
     parser.add_argument("--nafnet")
-    parser.add_argument("--steps", type=int, default=10)
+    parser.add_argument("--steps", type=int, default=5)
     parser.add_argument("--size", type=int, default=1024)
     parser.add_argument("--shutter", nargs="+", type=float, required=True)
     parser.add_argument("--tag")
