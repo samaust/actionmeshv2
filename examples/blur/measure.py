@@ -141,6 +141,9 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                 for part in ("body", "arms", "hand_R", "hand_L"):
                     mine = parts[near[kept]] == part
                     row[f"{stage}_{part}_cm"] = errors[:, mine].mean()
+                    # A few Gaussians may be tied to the wrong limb.
+                    middle = np.median(errors[:, mine], axis=1)
+                    row[f"{stage}_{part}_middle_cm"] = middle.mean()
                     fast = errors[release - 8 : release + 6, mine]
                     row[f"{stage}_{part}_fast_cm"] = fast.mean()
                     off = moves[:, mine].mean(1) - true[:, mine].mean(1)
