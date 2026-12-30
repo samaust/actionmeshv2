@@ -4,7 +4,7 @@ the truth.
     python examples/blur/measure.py pictures THROW MASKS NAME...
     python examples/blur/measure.py scenes THROW SCENES NAME...
 
-SCENES/NAME_SEED is the output of inference/scene_to_4d.py. Prints and writes JSON
+SCENES/NAME_SEED.npz are those of scenes.py. Prints and writes JSON
 (THROW/pictures.json, SCENES/scenes.json).
 """
 
@@ -16,7 +16,6 @@ import sys
 import cv2
 import numpy as np
 import torch
-from actionmeshv2.representations.gaussians.gaussians import load_ply
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
@@ -121,46 +120,37 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
     parts = label[bone]
     release = int(truth["release"])
     rows = {}
+    matrix = None
     for name in names:
-        for run in sorted(r for r in os.listdir(folder) if re.fullmatch(name + r"_\d+", r)):
-            path = f"{folder}/{run}"
-            if not os.path.exists(f"{path}/scene.json"):
+        for file in sorted(os.listdir(folder)):
+            if not re.fullmatch(name + r"_\d+\.npz", file):
                 continue
-            with open(f"{path}/scene.json") as file:
-                scene = json.load(file)
-            who = f"{path}/{scene['main']}/gaussians"
-            count = len(os.listdir(who))
-            first = load_ply(f"{who}/frame_000.ply")
-            solid = (first.opacities > 0.5).numpy().nonzero()[0]
-            solid = np.random.default_rng(0).permutation(solid)[:30000]
-            rest = first.positions.numpy()[solid].astype(float)
-            matrix = _to_world(np.array(scene["world_to_camera"]), truth, rest)
-            here = rest @ matrix[:3, :3].T + matrix[:3, 3]
-            gap, near = cKDTree(verts[0]).query(here)
-            kept = gap < 0.03
-            row = {"fit_cm": 100 * gap[kept].mean(), "asset_kept": kept.mean()}
-            errors, moves = [], []
-            for t in range(count):
-                now = load_ply(f"{who}/frame_{t:03d}.ply").positions.numpy()[solid[kept]]
-                now = now @ matrix[:3, :3].T + matrix[:3, 3]
-                errors.append(np.linalg.norm(now - verts[t][near[kept]], axis=1))
-                moves.append(now)
-            errors, moves = np.array(errors) * 100, np.array(moves)
-            true = verts[:, near[kept]]
-            for part in ("body", "arms", "hand_R", "hand_L"):
-                mine = parts[near[kept]] == part
-                row[f"{part}_cm"] = errors[:, mine].mean()
-                row[f"{part}_throw_cm"] = errors[release - 8 : release + 6, mine].mean()
-                shake = np.diff(moves[:, mine].mean(1) - true[:, mine].mean(1), 2, axis=0)
-                row[f"{part}_shake_cm"] = 100 * np.linalg.norm(shake, axis=1).mean()
-            row["all_cm"] = errors.mean()
-            ball = next(iter(scene["objects"].values()))
-            place = np.array(ball["asset_to_scene"])
-            asset = load_ply(f"{path}/{next(iter(scene['objects']))}/asset.ply")
-            points = asset.positions[asset.opacities > 0.5].numpy()
-            middle = (np.quantile(points, 0.002, 0) + np.quantile(points, 0.998, 0)) / 2
-            at = (place[:, :3, :3] @ middle + place[:, :3, 3]) @ matrix[:3, :3].T
-            off = 100 * np.linalg.norm(at + matrix[:3, 3] - truth["ball_center"], axis=1)
+            run, data = file[:-4], np.load(f"{folder}/{file}")
+            rest = data["alone"][0].astype(float)
+            if matrix is None:  # the same asset in all: placed once
+                matrix = _to_world(data["view"], truth, rest)
+                here = rest @ matrix[:3, :3].T + matrix[:3, 3]
+                gap, near = cKDTree(verts[0]).query(here)
+                kept = gap < 0.03
+                print(f"asset {100 * gap[kept].mean():.2f} cm from the truth", kept.mean())
+                true = verts[:, near[kept]]
+            row = {}
+            for stage in ("alone", "corrected"):
+                moves = data[stage][:, kept] @ matrix[:3, :3].T + matrix[:3, 3]
+                errors = 100 * np.linalg.norm(moves - true, axis=2)
+                row[f"{stage}_all_cm"] = errors.mean()
+                for part in ("body", "arms", "hand_R", "hand_L"):
+                    mine = parts[near[kept]] == part
+                    row[f"{stage}_{part}_cm"] = errors[:, mine].mean()
+                    fast = errors[release - 8 : release + 6, mine]
+                    row[f"{stage}_{part}_fast_cm"] = fast.mean()
+                    off = moves[:, mine].mean(1) - true[:, mine].mean(1)
+                    shake = np.linalg.norm(np.diff(off, 2, axis=0), axis=1)
+                    row[f"{stage}_{part}_shake_cm"] = 100 * shake.mean()
+            place = data["ball"]
+            at = place[:, :3, :3] @ data["middle"] + place[:, :3, 3]
+            at = at @ matrix[:3, :3].T + matrix[:3, 3]
+            off = 100 * np.linalg.norm(at - truth["ball_center"], axis=1)
             row["ball_held_cm"] = off[: release + 1].mean()
             row["ball_free_cm"] = off[release + 1 :].mean()
             turns = place[:, :3, :3] / np.linalg.norm(place[:, :3, :1], axis=1)[..., None]
@@ -172,7 +162,7 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
             degrees = np.degrees(offs.magnitude())
             row["ball_held_deg"] = degrees[: release + 1].mean()
             row["ball_free_deg"] = degrees[release + 1 :].mean()
-            row["released"] = ball["last_frame_held"]
+            row["released"] = int(data["released"]) if data["released"].ndim == 0 else -1
             rows[run] = {k: round(float(v), 3) for k, v in row.items()}
             print(run, rows[run], flush=True)
     with open(f"{folder}/scenes.json", "w") as file:
