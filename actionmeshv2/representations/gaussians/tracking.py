@@ -41,6 +41,9 @@ logger = logging.getLogger("actionmeshv2")
 
 AROUND = 5_000  # points of the others, to tell what is close to the object
 MIN_SEEN = 0.25  # of the object, for a frame to tell where it is
+# Of the square of its longest dimension, what a compact object fills in a picture; a thin
+# one, less broad than this part of its length, fills less
+FILLED, THIN = 0.45, 0.5
 SEARCHED, KEPT = 10, 8  # rotations refined, and kept, at every frame
 # What touches the object: closer than this (in lengths of it); size and number of the
 # patches that may hold it
@@ -327,6 +330,7 @@ def _look(
     measure = Matcher.compare_details if ball else Matcher.compare_marks
     pixels, depths = cameras.project(start[None], np.zeros(1, int))
     depth, before = float(depths[0]), [cameras.axes[0] @ first]
+    filled = FILLED * min(1.0, _breadth(gaussians) / THIN)
     matcher = Matcher(gaussians, frames[0], cameras[0], hidden[0])
     again = partial(_compared, matcher, depth, scale)
     marks = partial(_marks, measure, matcher, depth, scale, pixels[0])
@@ -336,7 +340,7 @@ def _look(
     for t in range(1, len(frames)):
         mask = np.asarray(frames[t].getchannel("A")) > 127
         size = cameras.intrinsics[0, 0] * length / depth
-        share = float(mask.sum()) / (0.45 * size**2)
+        share = float(mask.sum()) / (filled * size**2)
         if share < MIN_SEEN:
             sights.append(None)
             continue
@@ -355,6 +359,15 @@ def _look(
         depth = float(np.clip(sights[-1].depths[0], 0.8 * depth, 1.25 * depth))
         before = list(rotations[:3])
     return sights
+
+
+def _breadth(gaussians: Gaussians) -> float:
+    """The second dimension of an object, as a share of the longest one."""
+    solid = gaussians.positions[gaussians.opacities >= 0.1].double().cpu().numpy()
+    axes = np.linalg.svd(solid - solid.mean(axis=0), full_matrices=False)[2]
+    low, high = np.quantile(solid @ axes.T, [0.002, 0.998], axis=0)
+    sizes = np.sort(high - low)
+    return float(sizes[1] / sizes[2])
 
 
 def _compared(
@@ -730,6 +743,8 @@ def _as_seen(
     times = np.arange(len(sights))
     shown, depths = cameras.project(places, times)
     known = np.array([s is not None and s.share > 0.5 for s in sights]) & held
+    if not known.any():  # nothing tells better
+        return places.copy()
     shifts = np.zeros((len(sights), 2))
     for t in np.flatnonzero(known):
         shifts[t] = sights[t].centers[0] - shown[t]
