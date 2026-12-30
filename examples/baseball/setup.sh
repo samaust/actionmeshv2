@@ -1,4 +1,4 @@
-cd /w; export HF_HOME=/w/hf PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore SAM2_BUILD_CUDA=0
+cd /w; export HF_HOME=/w/hf PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore SAM2_BUILD_CUDA=0 HF_HUB_ENABLE_HF_TRANSFER=0
 curl -sfL -A Mozilla/5.0 -o clip.mp4 https://videos.pexels.com/video-files/5182773/5182773-uhd_3840_2160_25fps.mp4 && echo CLIP-OK
 git clone -q --depth 1 -b main --recurse-submodules --shallow-submodules https://github.com/samaust/actionmeshv2.git am && echo REPO $(git -C am rev-parse --short HEAD)
 git clone -q --depth 1 https://github.com/comfyanonymous/ComfyUI.git && echo COMFY-OK
