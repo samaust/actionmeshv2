@@ -74,10 +74,11 @@ HAND = 0.75  # of the length of an arm, from where on it is the hand
 # Share of an object that a hand behind it may seem to hide; share of this hand that may be
 # in it, as fingers are soft
 COVERED, TOUCH = 0.12, 0.2
-# To lay the forearm of a new hand in line with that of the asset: slices that tell the middle
-# of both; how far to the wrist it has turned; and how much of the other one is next to it,
-# for its length. In degrees: how far from this line it may be, as this is not told better
-SLICES, TURNED, BESIDE, ALIKE = 6, 0.6, 0.7, 10.0
+# To lay the forearm of a new hand in line with that of the asset: the fewest slices that tell
+# the middle of each, and the sides that they have. Of the length of a forearm: how wide a slice
+# is, and how much of the forearm of the asset tells its way. How far to the wrist the new one
+# has turned; how far off, in degrees, it may stay, as this is not told better
+SLICES, SIDES, WIDTH, BESIDE, TURNED, ALIKE = 3, 12, 0.04, 0.25, 0.6, 10.0
 # To reach an object: weight of the move (rather a small one), frames that it takes, and to
 # come back, and how much longer an arm may get
 RATHER, FADE, LONGER = 0.05, 5.0, 1.15
@@ -825,9 +826,12 @@ def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | No
     size = [np.linalg.norm(x[own] - x[own].mean(axis=0)) for x in every]
     rest = fingers.rest
     grown = np.median(size) / np.linalg.norm(rest[own] - rest[own].mean(axis=0))
-    rest, wrist = _in_line(
-        rest * grown, fingers.wrist * grown, old & (fingers.whole <= 0), arm.new, hand
-    )
+    rest, wrist = rest * grown, fingers.wrist * grown
+    # All that is left of it, if the new hand starts next to the elbow.
+    tells = ~arm.new & solid & (arm.share > FOLLOWS) & (lower > 0.5)
+    tells &= fingers.whole <= 0
+    far = float(np.linalg.norm(wrist - rest[ring].mean(axis=0)))
+    rest, wrist = _in_line(rest, wrist, tells, arm.new, hand, far)
     axis = wrist - rest[old].mean(axis=0)
     axis /= np.linalg.norm(axis)
     length = float((wrist - rest[ring].mean(axis=0)) @ axis)
@@ -854,6 +858,7 @@ def _in_line(
     old: np.ndarray,
     new: np.ndarray,
     hand: np.ndarray,
+    length: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The arm at rest and its wrist, (N, 3) and (3,), the forearm that came with a new hand in
     line with that of the asset. That of the body, put at the end of it, may go another way.
@@ -864,12 +869,13 @@ def _in_line(
     Args:
         old: (N,) booleans: what tells the way of the forearm of the asset.
         new, hand: (N,) and (N,) booleans: what came with the hand, and the hand itself.
+        length: That of the forearm.
     """
     cuff = new & ~hand
     if min(cuff.sum(), old.sum()) < SLICES * AROUND:
         return rest, wrist
     there = rest[cuff].mean(axis=0) - rest[old].mean(axis=0)
-    middles, stub = _middles(rest[cuff], there)
+    middles, stub = _middles(rest[cuff], there, WIDTH * length)
     if stub is None:
         return rest, wrist
     # How far each is from the seam, and the middle of the forearm there.
@@ -880,8 +886,8 @@ def _in_line(
     if end <= places[1]:
         return rest, wrist
     # Only what is next to the seam: the muscles are not even around the bones further up.
-    near = old & ((rest - middles[0]) @ stub > -BESIDE * (end - start))
-    way = _middles(rest[near], stub)[1] if near.sum() >= SLICES * AROUND else None
+    near = old & ((rest - middles[0]) @ stub > start - BESIDE * length)
+    way = _middles(rest[near], stub, WIDTH * length)[1]
     if way is None or way @ stub > np.cos(np.radians(ALIKE)):
         return rest, wrist
     ahead = new | hand
@@ -907,26 +913,28 @@ def _in_line(
 
 
 def _middles(
-    points: np.ndarray, way: np.ndarray
+    points: np.ndarray, way: np.ndarray, width: float
 ) -> tuple[np.ndarray, np.ndarray | None]:
-    """(K, 3) the middles of slices of a piece of an arm, about along a (3,) way, and the (3,)
-    line through them; None if there are too few."""
+    """(K, 3) the middles of slices of a piece of an arm, of some width, about along a (3,) way,
+    and the (3,) line through them; None if there are too few. Only slices that are there on all
+    sides: the ends may be cut at a slant, and the elbow is open."""
     middles, line = np.empty((0, 3)), way / np.linalg.norm(way)
     for _ in range(3):
-        far = points @ line
-        # Its ends may be cut at a slant: only where it is there on all sides.
-        off = (points - points.mean(axis=0)) @ np.linalg.svd(line[None])[2][1:].T
-        side = np.floor(np.arctan2(*off.T) / (2 * np.pi) * SLICES).astype(int)
-        ends = [np.quantile(far[side == k], [0.02, 0.98]) for k in set(side)]
-        low, high = np.max(ends, axis=0)[0], np.min(ends, axis=0)[1]
-        if high <= low:
+        a = np.linalg.svd(line[None])[2][1:]  # (2, 3) across the arm
+        slices = np.floor(points @ line / width).astype(int)
+        found = []
+        for k in np.unique(slices):
+            own = points[slices == k]
+            if len(own) < AROUND:
+                continue
+            middle = middle_of(own, line)
+            side = np.arctan2(*((own - middle) @ a.T).T) / (2 * np.pi) * SIDES
+            side = np.floor(side).astype(int) % SIDES
+            if np.bincount(side, minlength=SIDES).min() > 1:
+                found.append(middle)
+        if len(found) < SLICES:
             return middles, None
-        edges = np.linspace(low, high, SLICES + 1)
-        slices = [(far >= a) & (far < b) for a, b in zip(edges, edges[1:])]
-        slices = [points[own] for own in slices if own.sum() >= AROUND]
-        if len(slices) < SLICES // 2:
-            return middles, None
-        middles = np.array([middle_of(x, line) for x in slices])
+        middles = np.array(found)
         found = np.linalg.svd(middles - middles.mean(axis=0))[2][0]
         line = found * np.sign(found @ line)
     return middles, line
