@@ -1,0 +1,112 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""A copy of a video without its motion blur, with RawMoment (experimental, see README).
+
+    python inference/deblur_video.py --input video.mp4 --masks masks/character \\
+        --rawmoment ../rawmoment --output frames_sharp
+
+Give the copy instead of the video to what looks at single pictures closely. It has its own
+environment, as RawMoment needs other versions of diffusers and transformers.
+
+Writes OUTPUT/frame_#####.png, all frames of the video at its size.
+"""
+
+import argparse
+import os
+import re
+import time
+
+import cv2
+import numpy as np
+from actionmeshv2.deblur import blend, blur_lengths, box_of, RawMoment, restore
+
+
+def _read(path: str) -> list[np.ndarray]:
+    """(T,) (H, W, 3) RGB frames of a video, or of a folder of pictures."""
+    if os.path.isdir(path):
+        names = [n for n in os.listdir(path) if re.search(r"\.(png|jpe?g|webp)$", n, re.I)]
+        names.sort(key=lambda n: [int(d) for d in re.findall(r"\d+", n)] or [0])
+        frames = [cv2.imread(os.path.join(path, n), cv2.IMREAD_COLOR) for n in names]
+    else:
+        capture, frames = cv2.VideoCapture(path), []
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            frames.append(frame)
+    if not frames:
+        raise ValueError(f"no frames read from {path}")
+    return [cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) for frame in frames]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--input", required=True, help="Video file, or folder of frames")
+    parser.add_argument(
+        "--masks",
+        action="append",
+        default=[],
+        help="Masks of a subject, white on black, one per frame: only the pictures around "
+        "them are restored. Several times for several subjects (default: everything)",
+    )
+    parser.add_argument("--output", required=True, help="Output folder")
+    parser.add_argument(
+        "--rawmoment", required=True, help="Clone of RawMoment, with its weights"
+    )
+    parser.add_argument("--size", type=int, choices=(512, 1024), default=1024)
+    parser.add_argument("--steps", type=int, default=10, help="Of its sampler")
+    parser.add_argument(
+        "--everywhere",
+        action="store_true",
+        help="Also what does not move (default: only what the shutter blurs)",
+    )
+    parser.add_argument(
+        "--shutter",
+        type=float,
+        default=0.5,
+        help="Share of the time between two frames when the shutter is open (default: "
+        "%(default)s)",
+    )
+    parser.add_argument(
+        "--least",
+        type=float,
+        default=3.0,
+        help="Pixels of blur under which nothing is changed (default: %(default)s)",
+    )
+    parser.add_argument("--device", default="cuda")
+    args = parser.parse_args()
+
+    frames = _read(args.input)
+    boxes = [None] * len(frames)
+    if args.masks:
+        seen = [_read(path) for path in args.masks]
+        if any(len(masks) != len(frames) for masks in seen):
+            raise ValueError("one mask per frame is needed")
+        seen = [np.any([m[t][..., 0] > 127 for m in seen], 0) for t in range(len(frames))]
+        boxes = [box_of(mask) for mask in seen]
+    lengths = None if args.everywhere else blur_lengths(frames, args.shutter)
+    model = RawMoment(args.rawmoment, args.size, args.steps, args.device)
+    os.makedirs(args.output, exist_ok=True)
+    start, count = time.perf_counter(), 0
+    for t, frame in enumerate(frames):
+        result = frame
+        still = lengths is not None and not (lengths[t] >= args.least).any()
+        if not still and not (args.masks and boxes[t] is None):
+            result = restore(frame, model, boxes[t])
+            count += 1
+            if lengths is not None:
+                result = blend(frame, result, lengths[t], args.least)
+        path = os.path.join(args.output, f"frame_{t:05d}.png")
+        cv2.imwrite(path, cv2.cvtColor(result, cv2.COLOR_RGB2BGR))
+    taken = time.perf_counter() - start
+    print(f"{count} of {len(frames)} frames restored, {taken / max(count, 1):.1f} s each")
+
+
+if __name__ == "__main__":
+    main()

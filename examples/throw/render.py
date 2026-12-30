@@ -218,6 +218,7 @@ for kind in ("OPTIX", "CUDA"):
         device.use = device.type == kind
     if any(device.use for device in gpu.devices):
         S.cycles.device = "GPU"
+        S.cycles.denoising_use_gpu = True
         break
 
 
@@ -305,9 +306,11 @@ for t in range(COUNT):
     render("person", t, 8, hold=(ball,))
     render("ball", t, 8, hold=mesh)
 if STEPS > 1:
+    S.cycles.use_denoising = False  # their average has less noise
     for t in range(COUNT * STEPS):
         pose(t)
-        render("steps", t, 8)
+        render("steps", t, 12)
+    S.cycles.use_denoising = True
 
 # The orbits, clockwise from the side of the camera of the video.
 r.resolution_x = r.resolution_y = 768
