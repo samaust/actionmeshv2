@@ -5,9 +5,9 @@
 
 The animation has to keep its Gaussians from frame to frame: video_to_4d.py with
 ``--representation gaussians --skin``. The camera is the one whose render matches the first
-frame, and stays there. The match can stop at a camera that is a little off: look at the
-overlap that is printed, and give the best one to the other animations of the same asset with
-``--camera output/other/tracks``. Writes tracks.npz and renders, like ``--export_tracks`` of Lift4D
+frame, and stays there. The match can stop at a camera that is a little off: it is tried for
+several angles of view, and the best one can be given to the other animations of the same
+asset, with ``--camera output/other/tracks``. Writes tracks.npz and renders, like ``--export_tracks`` of Lift4D
 (samaust/Lift4D), for ``compare.py``.
 """
 
@@ -24,6 +24,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from actionmeshv2.representations.gaussians.gaussians import load_ply
 from actionmeshv2.representations.gaussians.matching import Camera, match_camera, render
 from actionmeshv2.video import load_frames
+
+FOVS = [None, 20, 25, 30, 40, 50]  # degrees, None: free
 
 
 def main() -> None:
@@ -45,7 +47,8 @@ def main() -> None:
         other = np.load(os.path.join(args.camera, "tracks.npz"))
         camera, overlap = Camera(other["viewmat"], other["intrinsics"]), other["overlap"]
     else:
-        camera, overlap = match_camera(first, frame)
+        fits = [match_camera(first, frame, fov=fov) for fov in FOVS]
+        camera, overlap = max(fits, key=lambda fit: fit[1])
         print(f"Camera of the first frame: outlines overlap by {overlap:.1%}")
 
     os.makedirs(args.output, exist_ok=True)
