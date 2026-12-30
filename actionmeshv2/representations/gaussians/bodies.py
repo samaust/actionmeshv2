@@ -838,9 +838,7 @@ def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | No
     elbow = wrist - length * axis
     down = (rest - elbow) @ axis / length
     # From the edge of the hand on, which may be at a slant, for no gap to open there.
-    away = cKDTree(rest[own]).query(rest)[0]
-    bends = np.clip(1 - away / (BENDING * length), 0, 1)
-    bends = np.where(hand, 1, bends * bends * (3 - 2 * bends))
+    bends = np.where(hand, 1, _next_to(rest[own], rest, BENDING * length))
     twists = np.where(hand, 1, bends + (1 - bends) * down.clip(0, 1))
     new = np.flatnonzero(arm.new & ~hand)
     skin = np.flatnonzero(~arm.new & solid & (arm.share > FOLLOWS))
@@ -901,6 +899,16 @@ def _in_line(
     off = Rotation.from_rotvec(np.outer(share, turn)).apply(points - middle)
     across = middle - middles[0] - np.outer((middle - middles[0]) @ stub, stub)
     points = middles[0] + np.outer(far - start, way) + off
+    # The hand is one piece, wherever its edge is: it all goes with the wrist, and what is next
+    # to it goes along, for no gap to open there.
+    last = np.array([np.interp(end, places, x) for x in middles.T])
+    whole = Rotation.from_rotvec(turn).apply(np.r_[rest[ahead], wrist[None]] - last)
+    whole += middles[0] + (end - start) * way
+    along = _next_to(
+        rest[new & hand], np.r_[rest[ahead], wrist[None]], BENDING * length
+    )
+    along[-1] = 1
+    points += along[:, None] * (whole - points)
     logger.info(
         "The forearm of a new hand was "
         f"{np.degrees(np.linalg.norm(turn)):.0f} degrees off that of the asset, "
@@ -910,6 +918,12 @@ def _in_line(
     rest = rest.copy()
     rest[ahead] = points[:-1]
     return rest, points[-1]
+
+
+def _next_to(piece: np.ndarray, points: np.ndarray, reach: float) -> np.ndarray:
+    """(N,) 1 for the points of a piece, down to 0 for those from some distance of it on."""
+    share = np.clip(1 - cKDTree(piece).query(points)[0] / reach, 0, 1)
+    return share * share * (3 - 2 * share)
 
 
 def _middles(
