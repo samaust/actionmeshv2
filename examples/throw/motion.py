@@ -128,8 +128,9 @@ NEXT = {"UpperArm": "Forearm", "Forearm": "Hand", "Thigh": "Calf", "Calf": "Foot
 SRC = {"UpperArm": "ForeArm", "Forearm": "Hand", "Thigh": "Leg", "Calf": "Foot"}
 
 
-def solve(bones, capture, fps=30, before=32, count=46, speed=1.25):
-    """bones: [(name, parent index, head (3,), rotation (3,3))] at rest, in the scene frame."""
+def solve(bones, capture, fps=30, before=32, count=46, speed=1.25, steps=1):
+    """bones: [(name, parent index, head (3,), rotation (3,3))] at rest, in the scene frame.
+    steps: samples for each frame of a video (fps, before and count are of the samples)."""
     N, p, o, c, dt, M = load(capture)
     P, G = fk(N, p, o, c, M)
     P = P @ K.T
@@ -191,7 +192,7 @@ def solve(bones, capture, fps=30, before=32, count=46, speed=1.25):
     r = head[B["R Finger1"]] - head[B["R Finger4"]]
     r = unit(r - r @ f * f)
     n = np.cross(r, f)
-    hold = np.clip((before + 0.5 - np.arange(count)) / 2.0, 0, 1)
+    hold = np.clip((before + 0.5 * steps - np.arange(count)) / (2.0 * steps), 0, 1)
     D = np.zeros((count, len(bones), 3, 3))
     H = np.zeros((count, len(bones), 3))
     for i, (name, par, x, _) in enumerate(bones):
@@ -223,7 +224,7 @@ def solve(bones, capture, fps=30, before=32, count=46, speed=1.25):
     where = hr + 0.1 * f + (BALL[1] + 0.022) * n
     held = hand + np.einsum("tij,j->ti", Dh, where - hr)
     vb = (
-        np.gradient(gaussian_filter1d(held, 0.7, axis=0), 1 / fps, axis=0)[before]
+        np.gradient(gaussian_filter1d(held, 0.7 * steps, axis=0), 1 / fps, axis=0)[before]
         * speed
     )
     axis = unit(vb)

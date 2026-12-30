@@ -1,16 +1,18 @@
 """Renders a character that throws a football, as a test for inference/scene_to_4d.py,
 with what is true at every frame.
 
-    python examples/throw/render.py OUTPUT
+    python examples/throw/render.py OUTPUT [--steps 16] [--width 1920]
 
 It needs Blender as a module (pip install bpy scipy), and downloads two free assets: a
 character of Microsoft Rocketbox (MIT) and a throw of the CMU motion capture database.
 
 Writes in OUTPUT: rgb/, person/ and ball/ (the video, and the masks of each: their
 alpha), orbit_person/ and orbit_ball/ (each alone, frozen in the first frame, from all
-around, for orbit/fit_splat.py), and truth.npz.
+around, for orbit/fit_splat.py), and truth.npz. With --steps, also steps/: that many moments
+of each frame, for the blur of a shutter (see examples/blur).
 """
 
+import argparse
 import math
 import os
 import sys
@@ -23,7 +25,13 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import motion
 
-OUT = os.path.abspath(sys.argv[1])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("output")
+parser.add_argument("--steps", type=int, default=1, help="Moments of each frame")
+parser.add_argument("--width", type=int, default=1280, help="Of the video, 16:9")
+args = parser.parse_args()
+STEPS = args.steps
+OUT = os.path.abspath(args.output)
 ROCKETBOX = (
     "https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/"
     "0943055db6ec570bcef9f2c8b41c9e5467c808f9/Assets/Avatars/Adults/Male_Adult_13/"
@@ -62,12 +70,20 @@ bones = [
     for i, b in enumerate(arm.data.bones)
 ]
 COUNT = 46
-mo = motion.solve(bones, A + "throw.bvh", count=COUNT)
+mo = motion.solve(
+    bones,
+    A + "throw.bvh",
+    fps=30 * STEPS,
+    before=32 * STEPS + STEPS // 2,
+    count=COUNT * STEPS,
+    steps=STEPS,
+)
+MIDDLE = np.arange(COUNT) * STEPS + STEPS // 2  # of each frame, among the moments
 imw = np.linalg.inv(mw)
 
 
 def pose(t):
-    """The character and the ball at a frame."""
+    """The character and the ball at a moment."""
     M = np.tile(np.eye(4), (len(bones), 1, 1))
     for i, b in enumerate(bones):
         M[i, :3, :3] = Rw.T @ mo["D"][t, i] @ b[3]
@@ -215,13 +231,13 @@ def look(p, to, fov):
 vd = mo["velocity"] * [1, 1, 0]
 vd /= np.linalg.norm(vd)
 side = np.array([vd[1], -vd[0], 0])
-mid = mo["H"][0, 0] + vd * 1.95
+mid = mo["H"][MIDDLE[0], 0] + vd * 1.95
 mid[2] = 1.12
 az = math.radians(22)
 w = side * math.cos(az) + vd * math.sin(az)
 p = mid + w * 7.6 + [0, 0, 0.5]
 FOV = math.radians(44)
-W, HH = (1280, 720)
+W, HH = (args.width, args.width * 9 // 16)
 light(mid + w * 5 + [0, 0, 3] - vd * 2, 380, 2, mid)
 light(mid - side * 4 + [0, 0, 3], 160, 2, mid)
 light(mid + side * 3 + vd * 4 + [0, 0, 2.5], 160, 2, mid)
@@ -263,7 +279,7 @@ def render(folder, t, samples, hide=(), hold=()):
 
 # What is true: the character's vertices, the ball, the camera.
 V = []
-for t in range(COUNT):
+for t in MIDDLE:
     pose(t)
     V.append(verts())
 np.savez_compressed(
@@ -271,31 +287,37 @@ np.savez_compressed(
     verts=np.array(V, "f4"),
     view=view,
     K=KK,
-    ball_center=mo["ball_center"],
-    ball_rotation=mo["ball_rotation"],
+    ball_center=mo["ball_center"][MIDDLE],
+    ball_rotation=mo["ball_rotation"][MIDDLE],
     ball_verts=ballV,
-    hand=mo["hand"],
-    palm=mo["palm"],
-    release=mo["release"],
+    hand=mo["hand"][MIDDLE],
+    palm=mo["palm"][MIDDLE],
+    release=mo["release"] // STEPS,
+    joints=mo["H"][MIDDLE],
+    joint_names=np.array(names),
 )
 
 # The video, and where each one is seen in it.
 r.resolution_x, r.resolution_y = (W, HH)
 for t in range(COUNT):
-    pose(t)
+    pose(MIDDLE[t])
     render("rgb", t, 48)
     render("person", t, 8, hold=(ball,))
     render("ball", t, 8, hold=mesh)
+if STEPS > 1:
+    for t in range(COUNT * STEPS):
+        pose(t)
+        render("steps", t, 8)
 
 # The orbits, clockwise from the side of the camera of the video.
 r.resolution_x = r.resolution_y = 768
-pose(0)
+pose(MIDDLE[0])
 start = p - mid
 start = math.atan2(start[1], start[0])
 lo, hi = V[0].min(axis=0), V[0].max(axis=0)
 views = {
     "person": ((lo + hi) / 2, float((hi - lo).max()), 4, (ball,)),
-    "ball": (mo["ball_center"][0], 2 * motion.BALL[0], 12, mesh),
+    "ball": (mo["ball_center"][MIDDLE[0]], 2 * motion.BALL[0], 12, mesh),
 }
 for name, (middle, height, up, hide) in views.items():
     if name == "ball":  # it will turn: no light of one side on it
