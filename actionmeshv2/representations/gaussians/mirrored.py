@@ -42,6 +42,7 @@ ELBOW = 0.08  # of it, on each side of the elbow, where it bends
 # most; that starts near the shoulder; that the picture hardly shows; and all next to it
 OUT, FAR, START, HIDDEN = 0.07, 0.15, 0.27, 0.4
 GRID, FEWEST, THICK, THIN = 0.012, 300, 0.07, 0.025
+LAYER = 0.06  # meters at most from the skin of the body to that of the asset, or its clothes
 WAYS, TELL = 300, 6000  # where its elbow may be, and how many Gaussians tell
 # How far along the good arm its place is told from, in meters
 EVERY, WIDE = 0.04, 0.03
@@ -179,8 +180,12 @@ def old_arm(
     """
     inside = np.zeros(len(rest), bool)
     inside[limb] = True
-    beyond = cKDTree(rest[~inside]).query(centers)[0] / unit
     own = cKDTree(rest[inside]).query(centers)[0] / unit
+    # The body may lie deeper in the asset, or its clothes be thick: what is next to a point
+    # of the trunk is the trunk's own, and an arm is only what lies over that.
+    skin, near = cKDTree(rest[~inside]).query(centers)
+    layer = cKDTree(centers[solid]).query(rest[~inside])[0]
+    beyond, over = skin / unit, (skin - np.minimum(layer[near], LAYER * unit)) / unit
     away = np.linalg.norm(centers - line[0], axis=1) / unit
     length = np.linalg.norm(np.diff(line, axis=0), axis=1).sum() / unit
     out = np.zeros(len(centers), bool)
@@ -205,7 +210,7 @@ def old_arm(
         piece = np.flatnonzero(out)
         first = piece[away[piece] < away[piece].min() + THICK]
         start = centers[first].mean(axis=0)
-        maybe = ~seen & (beyond > THIN)
+        maybe = ~seen & (over > THIN)
         some = np.flatnonzero(maybe & solid & (away < length))
         some = some[:: max(len(some) // TELL, 1)]
         way = _way(
@@ -214,7 +219,7 @@ def old_arm(
         beside = _beside(centers, way) / unit
         out |= maybe & (beside < THICK)
         # What hangs on it: the elbow may be farther out.
-        left = maybe & (beyond > 1.4 * THIN) & (beside < 3 * THICK) & ~out
+        left = maybe & (over > 1.4 * THIN) & (beside < 3 * THICK) & ~out
         while left.any():
             rest_of_it = np.flatnonzero(left)
             near = cKDTree(centers[out]).query(centers[rest_of_it])[0]
@@ -223,7 +228,7 @@ def old_arm(
                 break
             out[more], left[more] = True, False
         near = cKDTree(centers[piece]).query(centers)[0]
-        out |= (near < GRID * unit) & (beyond > THIN)
+        out |= (near < GRID * unit) & (over > THIN)
     # The new one is there.
     return out | (own < beyond)
 
