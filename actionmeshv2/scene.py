@@ -26,6 +26,7 @@ from actionmeshv2.representations.gaussians.bodies import (
     Arm,
     BodyMotion,
     follow_arms,
+    in_one_piece,
     posed_surely,
     reach,
     welded,
@@ -405,6 +406,7 @@ def _animated(
             )
         )
     if video.follow:
+        before = animation.frames
         animation.frames, animation.node_positions, animation.node_rotations = (
             follow_video(
                 animation.frames,
@@ -417,6 +419,7 @@ def _animated(
                 device,
             )
         )
+        animation.frames = in_one_piece(animation.frames, before, arms)
     if arms:
         animation.frames = welded(animation.frames, arms)
     if tilt is not None:

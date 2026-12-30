@@ -643,6 +643,78 @@ def forearm_turn(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
     return _folded(goals, arm, shoulder, there, hand + move)[2][1] @ turn
 
 
+def in_one_piece(
+    frames: list[Gaussians], before: list[Gaussians], arms: list[Arm]
+) -> list[Gaussians]:
+    """The same frames, each hand with the shape that it had before they were changed.
+
+    To follow the video moves nodes, and a hand goes with several of them. Where the pictures
+    do not show it, nothing tells them to stay together: the fingers leave the palm. So the
+    hand goes where they take it, but as one piece, posed as before; less and less so on
+    the forearm.
+
+    Args:
+        before: (T,) the same Gaussians, before that.
+        arms: See ``follow_arms``.
+    """
+    frames, off = list(frames), []
+    for arm in arms:
+        if arm.fingers is None:
+            continue
+        share = arm.share * arm.fingers.whole
+        solid = (frames[0].opacities > SOLID).cpu().numpy()[arm.index]
+        own = solid & (share > 0.99)
+        if own.sum() < FEWEST:
+            continue
+        moves = np.flatnonzero(share > 0)
+        index, part = torch.from_numpy(arm.index[moves]), share[moves]
+        for t, (frame, old) in enumerate(zip(frames, before, strict=True)):
+            if frame is old:
+                continue
+            now, posed = (
+                x.positions.double().cpu().numpy()[arm.index] for x in (frame, old)
+            )
+            turn, move = _rigid(posed[own], now[own], np.ones(own.sum()))
+            goals = posed @ turn.T + move
+            off.append(np.linalg.norm(goals[own] - now[own], axis=1).max())
+            goals = now[moves] + part[:, None] * (goals[moves] - now[moves])
+            frames[t] = _mixed(frame, old, index, goals, turn, part)
+    if off:
+        rest = frames[0].positions[frames[0].opacities > SOLID]
+        height = float((rest.amax(dim=0) - rest.amin(dim=0)).max())
+        logger.info(
+            "Hands kept in one piece: parts of them were off by "
+            f"{100 * np.mean(off) / height:.1f}% of the height on average, "
+            f"{100 * np.max(off) / height:.1f}% at most"
+        )
+    return frames
+
+
+def _mixed(
+    frame: Gaussians,
+    old: Gaussians,
+    index: torch.Tensor,
+    goals: np.ndarray,
+    turn: np.ndarray,
+    share: np.ndarray,
+) -> Gaussians:
+    """A frame with some Gaussians moved to (N, 3) goals, and turned by (N,) shares to how
+    another frame has them, itself turned by (3, 3)."""
+    device, kind = frame.positions.device, frame.positions.dtype
+    index = index.to(device)
+    places, quaternions = frame.positions.clone(), frame.rotations.clone()
+    places[index] = torch.from_numpy(goals).to(device, kind)
+    spin = Rotation.from_matrix(turn).as_quat()[[3, 0, 1, 2]]
+    spin = torch.from_numpy(spin).to(device, kind).expand(len(index), 4)
+    there = _quaternion_multiply(spin, old.rotations.to(device, kind)[index])
+    here = quaternions[index]
+    there = torch.where((there * here).sum(dim=1, keepdim=True) < 0, -there, there)
+    part = torch.from_numpy(share).to(device, kind)[:, None]
+    mixed = (1 - part) * here + part * there
+    quaternions[index] = torch.nn.functional.normalize(mixed, dim=1)
+    return replace(frame, positions=places, rotations=quaternions)
+
+
 def welded(frames: list[Gaussians], arms: list[Arm]) -> list[Gaussians]:
     """The same frames, the forearm of each new hand made one straight piece from the elbow to
     the wrist.

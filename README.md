@@ -192,6 +192,9 @@ orientation, place and size.
   From the elbow to the wrist, the forearm is one straight piece in every frame, whatever part of it is from the splat and
   whatever came with the hand: the hand stays where it is, the elbow bends for the forearm to end at its wrist, the forearm
   only twists, and only the wrist bends.
+- **A hand is one piece.** The correction of the motion with the video may move parts of a hand on their own, most of all
+  where the pictures do not show it: the knuckles then crack open. So each hand goes where the correction takes it, but in
+  the pose that the model of the body gives it.
 - **Closed hands.** SAM 3D Body looks closely at a hand only if it takes 64 pixels in the picture or more, and a few checks
   agree. Otherwise it only guesses: half open, whatever the video shows. So give it large pictures (enlarge them, the numbers
   below are with 3840 pixels wide ones), and tell in the file which hands it looked at: `sure` (T, J) booleans, by bone
@@ -484,8 +487,9 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
   other person hides, 19 and 24 cm off at its end: both are replaced. His hand then lies on her back, as in the video, and
   hers, which the video never shows, on the back of his arm (0.02 to 0.03 cm from the other person). At the start his
   hand is hidden where the video shows its fingertips, and at the end some of its fingers go into her back. The sleeve
-  of his new arm frays where it turns the most, a crack crosses the knuckles of his hidden hand in frames 14 to 26, and her
-  hidden hand moves too fast when its place changes.
+  of his new arm frays where it turns the most, and her hidden hand moves too fast when its place
+  changes. In this run the knuckles of his hidden hand cracked open in frames 14 to 26, by up to 3.4 cm. Since hands are one
+  piece, they do not (0.3 cm, on what this run left before the hands are joined).
 
 A clip of 80 to 96 frames takes 15 to 20 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
