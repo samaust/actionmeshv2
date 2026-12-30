@@ -47,7 +47,7 @@ def main() -> None:
 
     amv2.animate = kept
     ball = load_object(f"{args.throw}/ball.ply")
-    points = ball.positions[ball.opacities > 0.5].numpy()
+    points = ball.positions[ball.opacities > 0.1].numpy()
     middle = (np.quantile(points, 0.002, 0) + np.quantile(points, 0.998, 0)) / 2
 
     def masks_of(name: str, subject: str) -> list[np.ndarray]:
@@ -76,7 +76,7 @@ def main() -> None:
                 print(name, seed, "failed:", error, flush=True)
                 continue
             first = scene.main.frames[0]
-            solid = (first.opacities > 0.5).nonzero()[:, 0].cpu().numpy()
+            solid = (first.opacities > 0.1).nonzero()[:, 0].cpu().numpy()
             solid = np.random.default_rng(0).permutation(solid)[:30000]
             track = scene.tracks[0]
             np.savez(
