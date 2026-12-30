@@ -131,7 +131,7 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
             who = f"{path}/{scene['main']}/gaussians"
             count = len(os.listdir(who))
             first = load_ply(f"{who}/frame_000.ply")
-            solid = (first.opacities[:, 0] > 0.5).numpy().nonzero()[0]
+            solid = (first.opacities > 0.5).numpy().nonzero()[0]
             solid = np.random.default_rng(0).permutation(solid)[:30000]
             rest = first.positions.numpy()[solid].astype(float)
             matrix = _to_world(np.array(scene["world_to_camera"]), truth, rest)
@@ -157,7 +157,7 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
             ball = next(iter(scene["objects"].values()))
             place = np.array(ball["asset_to_scene"])
             asset = load_ply(f"{path}/{next(iter(scene['objects']))}/asset.ply")
-            points = asset.positions[asset.opacities[:, 0] > 0.5].numpy()
+            points = asset.positions[asset.opacities > 0.5].numpy()
             middle = (np.quantile(points, 0.002, 0) + np.quantile(points, 0.998, 0)) / 2
             at = (place[:, :3, :3] @ middle + place[:, :3, 3]) @ matrix[:3, :3].T
             off = 100 * np.linalg.norm(at + matrix[:3, 3] - truth["ball_center"], axis=1)
@@ -166,9 +166,9 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
             turns = place[:, :3, :3] / np.linalg.norm(place[:, :3, :1], axis=1)[..., None]
             turns = matrix[:3, :3] / np.linalg.norm(matrix[:3, 0]) @ turns
             told = Rotation.from_matrix(truth["ball_rotation"])
-            offs = (Rotation.from_matrix(turns) * told[0].inv() * told[0]).as_matrix()
-            fixed = offs[0].T @ told[0].as_matrix()  # the ball of the asset, to the true one
-            offs = Rotation.from_matrix(offs @ fixed) * told.inv()
+            mine = Rotation.from_matrix(turns)
+            # Turns since the first frame, as the axes of the asset are its own.
+            offs = (mine * mine[0].inv()) * (told * told[0].inv()).inv()
             degrees = np.degrees(offs.magnitude())
             row["ball_held_deg"] = degrees[: release + 1].mean()
             row["ball_free_deg"] = degrees[release + 1 :].mean()
