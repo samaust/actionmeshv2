@@ -90,6 +90,13 @@ def _parser() -> argparse.ArgumentParser:
     video.add_argument(
         "--max_frames", type=int, default=None, help="At most this many frames"
     )
+    video.add_argument(
+        "--video_size",
+        type=int,
+        default=ActionMeshV2Config.video_size,
+        help="Side in pixels of the frames that the motion model sees, a multiple of 14; "
+        "it is trained with %(default)s, more is experimental (default: %(default)s)",
+    )
 
     outputs = parser.add_argument_group("outputs")
     outputs.add_argument(
@@ -230,6 +237,7 @@ def main() -> None:
         device=args.device,
         verbose=not args.quiet,
         seed=args.seed,
+        video_size=args.video_size,
         low_vram=args.low_vram,
         gaussians=GaussiansConfig(skin=args.skin),
     )

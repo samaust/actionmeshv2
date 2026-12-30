@@ -114,6 +114,13 @@ def _parser() -> argparse.ArgumentParser:
     video.add_argument("--start_frame", type=int, default=0, help="First frame")
     video.add_argument("--stride", type=int, default=1, help="Keep every n-th frame")
     video.add_argument("--max_frames", type=int, help="At most this many frames")
+    video.add_argument(
+        "--video_size",
+        type=int,
+        default=ActionMeshV2Config.video_size,
+        help="Side in pixels of the frames that the motion model sees, a multiple of 14; "
+        "it is trained with %(default)s, more is experimental (default: %(default)s)",
+    )
 
     video.add_argument(
         "--no_follow",
@@ -265,6 +272,7 @@ def main() -> None:
         device=args.device,
         verbose=True,
         seed=args.seed,
+        video_size=args.video_size,
         low_vram=args.low_vram,
         gaussians=GaussiansConfig(skin=True),
     )

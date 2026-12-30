@@ -466,6 +466,19 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 
 A clip of 80 to 96 frames takes about 15 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
+### Small parts, such as fingers
+
+The motion model sees the frames at 224 x 224 pixels: a finger of a whole person is one or two pixels
+wide there. `--video_size 448` (a multiple of 14, also for `scene_to_4d.py`) shows it the same crop with four
+times as many patches. It is **experimental**: the model is trained with 224 only, and the 128 nodes that
+move the asset stay as many.
+
+`examples/fingers/` measures how well the fingers of an animation follow those of a real video:
+`prepare.py` cuts the frames and masks, `reference.py` finds the joints of the hands in the video at its full size
+(needs mediapipe), `tracks.py` follows the Gaussians of an animation made with `--skin` in the pictures, and
+`compare.py` gives the distances, apart for joints that are seen and hidden, and a film side by side. The commands
+are at the top of each file. It reads the animations of Lift4D too (`--export_tracks`, in the branch of samaust/Lift4D).
+
 ### Python
 
 ```python

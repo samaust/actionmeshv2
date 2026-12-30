@@ -71,6 +71,7 @@ logger: logging.Logger = logging.getLogger("actionmeshv2")
 
 # Representations of the assets (``ActionMeshV2(representation=...)``).
 REPRESENTATIONS = ("mesh", "gaussians")
+PATCH = 14  # side in pixels of the patches of DINOv2
 
 
 @dataclass
@@ -81,6 +82,10 @@ class ActionMeshV2Config:
     num_nodes: int = 128
     max_node_candidates: int = 20_480  # FPS runs on a random subset of the points
     # Video encoder
+    # Side in pixels of the frames that it reads, a multiple of its patches of 14. The
+    # motion model is trained with 224; more may show it small parts such as fingers better
+    # (experimental)
+    video_size: int = 224
     video_batch_size: int = 16  # frames encoded at a time
     # Motion diffusion model
     window_size: int = 16  # frames generated at a time
@@ -153,6 +158,7 @@ class ActionMeshV2:
         self.backbone_dir = backbone_dir
         self.device = torch.device(device)
         self.config = config or ActionMeshV2Config()
+        check_video_size(self.config.video_size)
         self.verbose = verbose
         torch.backends.cuda.matmul.allow_tf32 = self.config.tf32
         if verbose and not logger.handlers:
@@ -359,16 +365,22 @@ class ActionMeshV2:
         return node_indices, nodes_ref, identity
 
     def _encode_video(self, frames: list[Image.Image]) -> torch.Tensor:
-        """(1, T, 257, 1024) DINOv2 features of the frames, ``video_batch_size``
-        frames at a time."""
+        """(1, T, 1 + S, 1024) DINOv2 features of the frames, ``video_batch_size``
+        frames at a time: S patches (256 for a ``video_size`` of 224), after a token of
+        the whole frame."""
         assert self._video_encoder is not None
+        side = check_video_size(self.config.video_size)
         model, processor = self._video_encoder
         features = []
         with self._on_device(model):
             for start in range(0, len(frames), self.config.video_batch_size):
                 batch = frames[start : start + self.config.video_batch_size]
                 pixels = processor(
-                    [on_white(frame) for frame in batch], return_tensors="pt"
+                    [on_white(frame) for frame in batch],
+                    # The same part of the frame at any size.
+                    size={"shortest_edge": round(side * 256 / 224)},
+                    crop_size={"height": side, "width": side},
+                    return_tensors="pt",
                 ).pixel_values
                 with torch.autocast(self.device.type, dtype=self.config.dtype):
                     hidden = model(pixels.to(self.device)).last_hidden_state
@@ -591,6 +603,13 @@ class ActionMeshV2:
         yield
         if self.verbose:
             logger.info(f"{name} ({time.perf_counter() - start:.1f} s)")
+
+
+def check_video_size(size: int) -> int:
+    """``size`` if the video encoder can read frames of this side, else raises."""
+    if size < PATCH or size % PATCH:
+        raise ValueError(f"video_size must be a multiple of {PATCH}, got {size}")
+    return size
 
 
 def _sides(
