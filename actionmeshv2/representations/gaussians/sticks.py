@@ -18,7 +18,7 @@ It is as round as a stick: how it rolls about its own axis is not looked for.
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -47,6 +47,7 @@ CELL, BEHIND = 8, 0.12
 # those of its parts, of 255, in the asset and in a picture; the least share of the changes of
 # color along an outline that one border explains
 COLORED, PLAIN, FAINT, BORDER = 5.0, 40.0, 15.0, 0.5
+FRONT = 0.05  # lengths by which a part of it is in front of another
 HUE = 0.3  # share of a difference of color that is not of brightness, to use this alone
 GRIPS = (0.03, 0.13), (0.13, 0.32)  # where the two hands may be
 GRIPPED = 0.35  # of its length, from the first end: where the hands may be
@@ -62,7 +63,9 @@ TURN, CHANGE = np.radians(40.0), np.radians(12.0)
 MISSED, SHORTEST, WORTH = 1.5, 10, 2.0
 EXPECTED = 0.2  # what it costs when the flight already says where the stick is
 FALL_ERROR = 0.3  # of the fall, as a share of it, when another object tells it
-JOINED, JOINED_TURN = 0.03, 0.15  # between the hold and the flight
+# Between the hold and the flight: errors of the place, of the axis, and of the turn per
+# frame, which the last frames before tell
+JOINED, JOINED_TURN, JOINED_SPIN, SPUN = 0.03, 0.4, np.radians(5.0), 6
 # Second differences expected, in lengths per frame squared: held, and on the ground
 SWING, SETTLE = 0.05, 0.03
 # Error of the height of the ground, in lengths of the stick; where it lands, the ground may
@@ -233,13 +236,20 @@ class _Outline:
         focal = self.intrinsics[0, 0]
         shown = points[:, :2] / depths[:, None] * focal + self.intrinsics[:2, 2]
         radii = focal * self.stick.radii / depths
-        away = np.linalg.norm(self.pixels[:, None] - shown[None], axis=2) - radii
-        weights = np.exp((away.min(axis=1, keepdims=True) - away) / 2)
+        aways = np.linalg.norm(self.pixels[:, None] - shown[None], axis=2) - radii
+        weights = np.exp((aways.min(axis=1, keepdims=True) - aways) / 2)
         weights = weights / weights.sum(axis=1, keepdims=True)
-        away = (away * weights).sum(axis=1)
+        away = (aways * weights).sum(axis=1)
         wrong = np.zeros(len(away))
         if self.shades is not None:
-            wrong = COLORED * (weights @ self.stick.shades - self.shades)
+            # Seen from an end, the closest part hides the others.
+            covers = 1 / (1 + np.exp(np.clip(2 * aways, -30, 30)))
+            covers = covers * np.exp(
+                (depths.min() - depths) / (FRONT * self.stick.length)
+            )
+            covers = covers + 1e-6 * weights
+            covers = covers / covers.sum(axis=1, keepdims=True)
+            wrong = COLORED * (covers @ self.stick.shades - self.shades)
             wrong = np.nan_to_num(wrong)
         across = turn @ axis
         across = np.array([-across[1], across[0]])
@@ -271,6 +281,13 @@ class _Outline:
 
 def _unit(vector: np.ndarray) -> np.ndarray:
     return vector / np.linalg.norm(vector, axis=-1, keepdims=True)
+
+
+def _turn(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """(3,) the rotation vector from a unit vector to another."""
+    cross = np.cross(a, b)
+    sine = np.linalg.norm(cross)
+    return cross / max(sine, 1e-9) * np.arctan2(sine, a @ b)
 
 
 def _less(errors: np.ndarray, past: float) -> np.ndarray:
@@ -338,18 +355,36 @@ def follow_stick(
         flight, first, last = free
         released, landed = first - 1, last + 1
     ends, axes = _filled(chosen, np.arange(count), times)
-    held = stick, outlines, cameras, hands, order, times, released, ends, axes
-    grips = _held(*held)
+    held = stick, outlines, cameras, hands, order, times, released
+    grips, _ = _held(*held, ends, axes)
     if flight is not None:
-        join = ends[released], axes[released], times[released]
+        # Pictures hardly tell a flight from the same one that leans the other way: the
+        # stick goes on turning as it did when it was held.
+        before = range(max(released - SPUN, 0), released)
+        spins = [
+            _turn(axes[t], axes[t + 1]) / (times[t + 1] - times[t]) for t in before
+        ]
+        spin = np.mean(spins, axis=0) if spins else np.zeros(3)
+        spin = spin - (spin @ axes[released]) * axes[released]
+        join = ends[released], axes[released], spin, times[released]
         shown = [t for t in range(first, last + 1) if t in known]
-        flight = _refined(stick, known, shown, times, flight, fall, error, join)
-        for t in range(first, last + 1):
-            ends[t], axes[t] = flight(times[t])
-        grips = _held(*held, after=min(2, last + 1 - first))
+        middle = (first + last) // 2
+        ways = []
+        for start in (flight, _mirrored(flight, times[middle], cameras.eyes[middle])):
+            way, cost = _refined(stick, known, shown, times, start, fall, error, join)
+            own = ends.copy(), axes.copy()
+            for t in range(first, last + 1):
+                own[0][t], own[1][t] = way(times[t])
+            grips, more = _held(*held, *own, after=min(2, last + 1 - first))
+            ways.append((cost + more, way, *own, grips))
+        logger.info(
+            f"Stick: its fall costs {ways[0][0]:.1f}, mirrored {ways[1][0]:.1f}"
+        )
+        _, flight, ends, axes, grips = min(ways, key=lambda x: x[0])
         fall = flight.fall
         if landed < count:
-            _landed(stick, known, chosen, times, landed, ground, ends, axes)
+            eye = cameras.eyes[landed]
+            _landed(stick, known, chosen, times, landed, ground, ends, axes, eye)
     missed = np.array(
         [known[t].missed(ends[t], axes[t]) if t in known else 0 for t in range(count)]
     )
@@ -564,7 +599,7 @@ def _free(
         return np.array([known[t].missed(*flight(times[t])) ** 2 / 2 for t in frames])
 
     def fit(flight: _Flight, frames: list[int]) -> tuple[_Flight, np.ndarray]:
-        flight = _refined(stick, known, frames, times, flight, fall, error)
+        flight, _ = _refined(stick, known, frames, times, flight, fall, error)
         return flight, cost(flight, frames)
 
     # Each that explains a few frames, then as long as it goes on.
@@ -624,13 +659,14 @@ def _refined(
     start: _Flight,
     fall: float,
     error: float,
-    join: tuple[np.ndarray, np.ndarray, float] | None = None,
-) -> _Flight:
-    """The flight that explains the pictures of some frames the best.
+    join: tuple[np.ndarray, np.ndarray, np.ndarray, float] | None = None,
+) -> tuple[_Flight, float]:
+    """The flight that explains the pictures of some frames the best, and what it costs.
 
     Args:
         fall, error: Its fall, about, and by how much it may be wrong, as a share of it.
-        join: The end and the axis of the stick at a time, before or after.
+        join: The end, the axis and the turn per frame of the stick when it is let go, and
+            this time.
     """
     long, slow = stick.length, 0.05
 
@@ -651,9 +687,13 @@ def _refined(
         out = [known[t](*tried(times[t])) for t in frames]
         out.append([params[12] / error, 0.1 * (np.linalg.norm(params[6:9]) - 1)])
         if join is not None:
-            end, axis = tried(join[2])
+            end, axis = tried(join[3])
             out.append((end - join[0]) / (JOINED * long))
             out.append((axis - join[1]) / JOINED_TURN)
+            # How it rolls about its axis is not seen.
+            out.append(
+                (tried.spin - (tried.spin @ axis) * axis - join[2]) / JOINED_SPIN
+            )
         return np.concatenate(out)
 
     begin = np.concatenate(
@@ -666,13 +706,23 @@ def _refined(
         ]
     )
     if join is not None:  # as seen from there, at the distance of the join
-        end, _ = start(join[2])
+        end, _ = start(join[3])
         eye = -known[frames[0]].view[:3, :3].T @ known[frames[0]].view[:3, 3]
         larger = np.linalg.norm(join[0] - eye) / np.linalg.norm(end - eye)
         begin[:3] = (eye + larger * (start.place - eye)) / long
         begin[3:6] *= larger
     fit = least_squares(errors, begin, loss="soft_l1", x_scale="jac", max_nfev=40)
-    return flight(fit.x)
+    return flight(fit.x), float(fit.cost)
+
+
+def _mirrored(flight: _Flight, time: float, eye: np.ndarray) -> _Flight:
+    """One that looks about the same: what leans toward the camera leans away from it."""
+    place = flight(time)[0] + flight.balance * flight(time)[1]
+    ray = _unit(place - eye)
+    turn = np.eye(3) - 2 * np.outer(ray, ray)
+    # A turn is not mirrored as a direction is.
+    axis, spin = turn @ flight.axis, -turn @ flight.spin
+    return replace(flight, axis=axis, spin=spin)
 
 
 # ----------------------------------------------------------------------
@@ -691,8 +741,9 @@ def _together(
     others: Callable[[int, np.ndarray, np.ndarray, np.ndarray], np.ndarray],
     shared: np.ndarray,
     fixed: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Places at successive frames that match the outlines, and change steadily.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Places at successive frames that match the outlines, and change steadily: the
+    ends, the axes, what is shared, and what it all costs.
 
     Args:
         frames: (F,) those frames.
@@ -767,7 +818,7 @@ def _together(
         x_scale="jac",
         max_nfev=40,
     )
-    return unpack(fit.x)
+    return *unpack(fit.x), float(fit.cost)
 
 
 def _filled(
@@ -798,9 +849,9 @@ def _held(
     ends: np.ndarray,
     axes: np.ndarray,
     after: int = 0,
-) -> np.ndarray:
+) -> tuple[np.ndarray, float]:
     """Put in ``ends`` and ``axes`` the places up to the frame ``released``, from about
-    these, and return (K,) the place of each hand on it. The ``after`` next frames are
+    these, and return (K,) the place of each hand on it, and what they cost. The ``after`` next frames are
     known."""
     long, frames = stick.length, np.arange(released + 1 + after)
     low, high = np.array(GRIPS)[order].T
@@ -812,7 +863,7 @@ def _held(
         far = np.linalg.norm(away, axis=1, keepdims=True)
         return (away / np.maximum(far, 1e-9) * _less(far, OFF)).ravel()
 
-    ends[frames], axes[frames], grips = _together(
+    ends[frames], axes[frames], grips, cost = _together(
         stick,
         frames,
         known,
@@ -824,7 +875,7 @@ def _held(
         (low + high) / 2,
         frames > released,
     )
-    return np.clip(grips, low, high) * long
+    return np.clip(grips, low, high) * long, cost
 
 
 def _landed(
@@ -836,6 +887,7 @@ def _landed(
     ground: float,
     ends: np.ndarray,
     axes: np.ndarray,
+    eye: np.ndarray,
 ) -> None:
     """Put in ``ends`` and ``axes`` the places from the frame ``landed`` on: the lowest
     end is on the ground, unless the stick bounces, and nothing is under it."""
@@ -845,10 +897,13 @@ def _landed(
     if any(t in chosen for t in frames[2:]):
         rest = frames[2:]
         ends[rest], axes[rest] = _filled(chosen, rest, times)
-        # At the distance where it lands.
+        # At the distance where it lands, and leaning the same way.
+        ray = _unit(near - eye)
+        if (axes[landed] @ ray) * (axes[landed - 1] @ ray) < 0:
+            middles = ends[rest] + long / 2 * axes[rest]
+            axes[rest] -= 2 * np.outer(axes[rest] @ ray, ray)
+            ends[rest] = middles - long / 2 * axes[rest]
         for t in rest:
-            view = known[min(known, key=lambda x: abs(x - t))].view
-            eye = -view[:3, :3].T @ view[:3, 3]
             middle = ends[t] + long / 2 * axes[t]
             larger = np.linalg.norm(near - eye) / np.linalg.norm(middle - eye)
             ends[t] = eye + larger * (middle - eye) - long / 2 * axes[t]
