@@ -29,6 +29,10 @@ LOST, THICK, SIDES = 0.02, 0.06, 12
 # Of the thickness of the arm of the body: that of an asset at the end at least, for a hand to
 # go there; if it is less, that where it may start instead
 THINNEST = 0.5, 0.6
+# An arm whose hand the asset lacks may end as a wedge, or get thin as a stump does. The new
+# hand starts where the last of it is whole on all sides: as far from its middle as this
+# share of what is before. In meters from the end: both, and how much farther this may be
+WHOLE, LAST, BEFORE, FURTHER = 0.7, (0, 0.015), (0.02, 0.045), 0.1
 # An arm may be open where no picture showed it: how many sides it has at least, if nothing
 # else is around it, up to this many times its thickness
 OPEN, ALONE = 7, 1.4
@@ -173,7 +177,8 @@ def _end_of(
     away = cKDTree(rest[own]).query(points)[0]
     others = cKDTree(rest[~own]).query(points)[0]
     points = points[(away < ASTRAY * unit) & (away < others + 0.02 * unit)]
-    ends = []
+    fit = _fit(rest, faces, one.hand, centers[solid], unit)
+    ends, good = [], []
     for cut in np.arange(0, LONGEST, 0.02) * unit:
         ring = forearm & (before > cut + RING[0] * unit)
         ring &= before < cut + RING[1] * unit
@@ -187,18 +192,24 @@ def _end_of(
         )
         # What nothing shows may end as a blade: not something that a hand goes on.
         if ends[-1][2] > (THINNEST[0] if len(ends) == 1 else THINNEST[1]):
+            middle = rest[ring].mean(axis=0) + found
+            end = (joints[0] - middle) @ along - cut
+            sides = _sides(centers[solid] - middle, along, end, unit)
+            good.append((sides, ends[-1]))
+            if fit is not None or sides >= SIDES - 1:
+                break
+        if good and cut >= good[0][1][0] + FURTHER * unit:
             break
     if not ends:
         return None
-    cut, shift, thick = (
-        ends[-1] if ends[-1][2] > THINNEST[1] else max(ends, key=lambda x: x[2])
+    cut, shift, _ = (
+        max(good, key=lambda x: x[0])[1] if good else max(ends, key=lambda x: x[2])
     )
-    if len(ends) > 1:
+    if cut > ends[0][0]:
         logger.info(
             f"A forearm of the asset ends {100 * ends[0][2]:.0f}% as thick as that of the "
-            f"body: the new hand starts {100 * (cut - ends[0][0]) / unit:.0f} cm before"
+            f"body, or not whole: the new hand starts {100 * (cut - ends[0][0]) / unit:.0f} cm before"
         )
-    fit = _fit(rest, faces, one.hand, centers[solid], unit)
     place = joints[0] - cut * along + shift
     past = np.maximum(whole, own * np.clip(1 - (before - cut) / (0.01 * unit), 0, 1))
     # The hand of the asset may be some centimeters off that of the body, or of another
@@ -233,6 +244,27 @@ def _end_of(
         forearm,
         cut - ends[0][0],
     )
+
+
+def _sides(points: np.ndarray, along: np.ndarray, end: float, unit: float) -> int:
+    """On how many of ``SIDES`` sides an arm is whole up to its end.
+
+    Args:
+        points: (N, 3) the asset, from the middle of the arm near its end.
+        along: (3,) the way of the arm.
+        end: Where it ends on this way.
+    """
+    a = np.linalg.svd(along[None])[2][1:]  # (2, 3) across the arm
+    across, before = points @ a.T, end - points @ along
+    far = np.linalg.norm(across, axis=1)
+    side = np.floor(np.arctan2(*across.T) / (2 * np.pi) * SIDES).astype(int) % SIDES
+    sizes = np.zeros((2, SIDES))
+    for size, (low, high) in zip(sizes, (LAST, BEFORE), strict=True):
+        own = (before > low * unit) & (before < high * unit) & (far < THICK * unit)
+        for k in range(SIDES):
+            here = far[own & (side == k)]
+            size[k] = np.quantile(here, 0.8) if len(here) > 2 else 0
+    return int((sizes[0] > WHOLE * np.median(sizes[1])).sum())
 
 
 def _thickness(
