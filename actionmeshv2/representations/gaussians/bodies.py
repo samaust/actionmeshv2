@@ -44,7 +44,7 @@ from actionmeshv2.representations.gaussians.mirrored import (
     past_elbow,
     with_arm,
 )
-from actionmeshv2.representations.gaussians.swapping import swap_hands
+from actionmeshv2.representations.gaussians.swapping import middle_of, swap_hands
 from actionmeshv2.representations.gaussians.steady import (
     SHORTEST,
     steadied,
@@ -74,6 +74,10 @@ HAND = 0.75  # of the length of an arm, from where on it is the hand
 # Share of an object that a hand behind it may seem to hide; share of this hand that may be
 # in it, as fingers are soft
 COVERED, TOUCH = 0.12, 0.2
+# To lay the forearm of a new hand in line with that of the asset: slices that tell the middle
+# of both; how far to the wrist it has turned; and how much of the other one is next to it,
+# for its length. In degrees: how far from this line it may be, as this is not told better
+SLICES, TURNED, BESIDE, ALIKE = 6, 0.6, 0.7, 10.0
 # To reach an object: weight of the move (rather a small one), frames that it takes, and to
 # come back, and how much longer an arm may get
 RATHER, FADE, LONGER = 0.05, 5.0, 1.15
@@ -821,15 +825,19 @@ def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | No
     size = [np.linalg.norm(x[own] - x[own].mean(axis=0)) for x in every]
     rest = fingers.rest
     grown = np.median(size) / np.linalg.norm(rest[own] - rest[own].mean(axis=0))
-    rest, wrist = rest * grown, fingers.wrist * grown
+    rest, wrist = _in_line(
+        rest * grown, fingers.wrist * grown, old & (fingers.whole <= 0), arm.new, hand
+    )
     axis = wrist - rest[old].mean(axis=0)
     axis /= np.linalg.norm(axis)
     length = float((wrist - rest[ring].mean(axis=0)) @ axis)
     elbow = wrist - length * axis
     down = (rest - elbow) @ axis / length
-    bends = np.clip(1 - (1 - down) / BENDING, 0, 1)
+    # From the edge of the hand on, which may be at a slant, for no gap to open there.
+    away = cKDTree(rest[own]).query(rest)[0]
+    bends = np.clip(1 - away / (BENDING * length), 0, 1)
     bends = np.where(hand, 1, bends * bends * (3 - 2 * bends))
-    twists = np.where(hand, 1, down.clip(0, 1))
+    twists = np.where(hand, 1, bends + (1 - bends) * down.clip(0, 1))
     new = np.flatnonzero(arm.new & ~hand)
     skin = np.flatnonzero(~arm.new & solid & (arm.share > FOLLOWS))
     away, beside = cKDTree(rest[skin]).query(rest[new], k=AROUND // 2)
@@ -838,6 +846,90 @@ def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | No
     return _Forearm(
         rest, hand, old, elbow, wrist, axis, bends, twists, new, skin[beside], share
     )
+
+
+def _in_line(
+    rest: np.ndarray,
+    wrist: np.ndarray,
+    old: np.ndarray,
+    new: np.ndarray,
+    hand: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The arm at rest and its wrist, (N, 3) and (3,), the forearm that came with a new hand in
+    line with that of the asset. That of the body, put at the end of it, may go another way.
+
+    Its middle is laid on the line of the other one, from the seam on, where its skin stays as
+    it is. The hand turns with its end.
+
+    Args:
+        old: (N,) booleans: what tells the way of the forearm of the asset.
+        new, hand: (N,) and (N,) booleans: what came with the hand, and the hand itself.
+    """
+    cuff = new & ~hand
+    if min(cuff.sum(), old.sum()) < SLICES * AROUND:
+        return rest, wrist
+    there = rest[cuff].mean(axis=0) - rest[old].mean(axis=0)
+    middles, stub = _middles(rest[cuff], there)
+    if stub is None:
+        return rest, wrist
+    # How far each is from the seam, and the middle of the forearm there.
+    start = np.quantile((rest[cuff] - middles[0]) @ stub, 0.01)
+    places = np.r_[start, (middles - middles[0]) @ stub]
+    middles = np.r_[[middles[0] + start * stub], middles]
+    end = float((wrist - middles[1]) @ stub)
+    if end <= places[1]:
+        return rest, wrist
+    # Only what is next to the seam: the muscles are not even around the bones further up.
+    near = old & ((rest - middles[0]) @ stub > -BESIDE * (end - start))
+    way = _middles(rest[near], stub)[1] if near.sum() >= SLICES * AROUND else None
+    if way is None or way @ stub > np.cos(np.radians(ALIKE)):
+        return rest, wrist
+    ahead = new | hand
+    points = np.r_[rest[ahead], wrist[None]]
+    far = np.clip((points - middles[1]) @ stub, start, end)
+    middle = np.column_stack([np.interp(far, places, x) for x in middles.T])
+    share = np.clip((far - start) / (end - start) / TURNED, 0, 1)
+    share *= share * (3 - 2 * share)
+    turn = Rotation.from_matrix(towards(stub, way)).as_rotvec()
+    # What is past the wrist is as far from its middle as before.
+    off = Rotation.from_rotvec(np.outer(share, turn)).apply(points - middle)
+    across = middle - middles[0] - np.outer((middle - middles[0]) @ stub, stub)
+    points = middles[0] + np.outer(far - start, way) + off
+    logger.info(
+        "The forearm of a new hand was "
+        f"{np.degrees(np.linalg.norm(turn)):.0f} degrees off that of the asset, "
+        f"its middle up to {100 * np.linalg.norm(across, axis=1).max() / end:.0f}% "
+        "of its length off a line: laid in line with it"
+    )
+    rest = rest.copy()
+    rest[ahead] = points[:-1]
+    return rest, points[-1]
+
+
+def _middles(
+    points: np.ndarray, way: np.ndarray
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """(K, 3) the middles of slices of a piece of an arm, about along a (3,) way, and the (3,)
+    line through them; None if there are too few."""
+    middles, line = np.empty((0, 3)), way / np.linalg.norm(way)
+    for _ in range(3):
+        far = points @ line
+        # Its ends may be cut at a slant: only where it is there on all sides.
+        off = (points - points.mean(axis=0)) @ np.linalg.svd(line[None])[2][1:].T
+        side = np.floor(np.arctan2(*off.T) / (2 * np.pi) * SLICES).astype(int)
+        ends = [np.quantile(far[side == k], [0.02, 0.98]) for k in set(side)]
+        low, high = np.max(ends, axis=0)[0], np.min(ends, axis=0)[1]
+        if high <= low:
+            return middles, None
+        edges = np.linspace(low, high, SLICES + 1)
+        slices = [(far >= a) & (far < b) for a, b in zip(edges, edges[1:])]
+        slices = [points[own] for own in slices if own.sum() >= AROUND]
+        if len(slices) < SLICES // 2:
+            return middles, None
+        middles = np.array([middle_of(x, line) for x in slices])
+        found = np.linalg.svd(middles - middles.mean(axis=0))[2][0]
+        line = found * np.sign(found @ line)
+    return middles, line
 
 
 @dataclass
@@ -915,8 +1007,10 @@ def _brought(
 ) -> np.ndarray:
     """(N, 3) an arm whose end goes from here to there, turned about the shoulder and bent at
     the elbow."""
-    upper = now[arm.lower < 0.5]
-    far = np.argsort(np.linalg.norm(upper - here, axis=1))[-FEWEST:]
+    # The end of the upper arm: not what is far from the hand, which may be the elbow.
+    upper, ring = now[arm.lower < 0.5], (arm.lower > 0.2) & (arm.lower < 0.8)
+    elbow = now[ring & (arm.share > 0.5)].mean(axis=0)
+    far = np.argsort(np.linalg.norm(upper - elbow, axis=1))[-FEWEST:]
     shoulder = upper[far].mean(axis=0)
     turn = towards(here - shoulder, there - shoulder)
     goals = shoulder + (now - shoulder) @ turn.T

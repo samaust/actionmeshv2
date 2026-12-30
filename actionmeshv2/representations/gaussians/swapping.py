@@ -374,7 +374,7 @@ def _joined(
     around = centers[last] - start - far[last, None] * along
     # From the middle of each: the forearm of the body is not always along one line.
     rim = away[near] < LAST[1] * unit
-    middle, there = _middle(across[rim], along), _middle(around, along)
+    middle, there = middle_of(across[rim], along), middle_of(around, along)
     across, around = across - middle, around - there
     wide = np.linalg.norm(across, axis=1)
     # On the same side of the arm.
@@ -400,7 +400,7 @@ def _joined(
     return change, colors
 
 
-def _middle(points: np.ndarray, along: np.ndarray) -> np.ndarray:
+def middle_of(points: np.ndarray, along: np.ndarray) -> np.ndarray:
     """(3,) the middle of (N, 3) points around it, however many are on each side."""
     a = np.linalg.svd(along[None])[2][1:]  # (2, 3) across the arm
     middle = points.mean(axis=0)

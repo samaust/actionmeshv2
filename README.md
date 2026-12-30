@@ -485,13 +485,15 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
 - The tango was run again since hands are one piece and the forearm is straight, with the camera of an earlier run, which
   hardly moves. The beach, the high-five and the numbers with `--keep_hands` are from before.
-- In the tango, the part of the forearm that comes with a hand is at most 0.2 degrees off the rest of it for her two arms and
-  his hidden one, and 4.8 (median 1.5) for the one that holds her hand.
+- In the tango, the part of the forearm that came with her held hand was put on her arm at an angle of 35 degrees, in every
+  frame. It was missed as only the change from this pose was measured. It is now laid in line with the rest: 4
+  degrees (median, 6 at most) between the middle lines of both, about what such a measure can tell. Those of her other
+  arm are within 4 degrees. His two hands come with hardly any forearm.
 - The held hands of the tango were on the edge of each other before they had one hold for the whole clip: the closest
   points touched, but the palms were 8.4 cm apart (median, 10.8 at most), with 8% of the skin of her hand within 1 cm of
   his, and the hold changed by 30 degrees. With one hold, the palms are 1.6 cm apart (1.7 at most), with 42% of her skin
-  on his hand (38% at least), it changes by 0.7 degrees at most, and her wrist bends by up to 32 degrees (74). The outline
-  shared with the video stays the same (86%), and the parts of the two forearms are 0.4 and 1.4 degrees off at most. These
+  on his hand (38% at least), it changes by 0.7 degrees at most, and her wrist bends by up to 33 degrees (74). The outline
+  shared with the video stays the same (86%). These
   numbers come from joining the saved motion of the last run again, without a GPU; the table is from that run, before it.
 - In the tango, his hand hides most of hers all along: only the tips of her fingers show, in about half of the frames. The
   splat has no hand there, she gets a new one. Each splat has one arm that
