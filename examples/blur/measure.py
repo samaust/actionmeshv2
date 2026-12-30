@@ -17,7 +17,6 @@ import cv2
 import numpy as np
 import torch
 from scipy.spatial import cKDTree
-from scipy.spatial.transform import Rotation
 
 
 def _read(path: str) -> np.ndarray:
@@ -127,8 +126,6 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                 continue
             run, data = file[:-4], np.load(f"{folder}/{file}")
             rest = data["alone"][0].astype(float)
-            if matrix is None and "view" not in data:
-                raise ValueError("start with a scene that has a camera")
             if matrix is None:  # the same asset in all: placed once
                 matrix = _to_world(data["view"], truth, rest)
                 here = rest @ matrix[:3, :3].T + matrix[:3, 3]
@@ -138,8 +135,6 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                 true = verts[:, near[kept]]
             row = {}
             for stage in ("alone", "corrected"):
-                if stage not in data:
-                    continue
                 moves = data[stage][:, kept] @ matrix[:3, :3].T + matrix[:3, 3]
                 errors = 100 * np.linalg.norm(moves - true, axis=2)
                 row[f"{stage}_all_cm"] = errors.mean()
@@ -151,26 +146,6 @@ def scenes(root: str, folder: str, names: list[str]) -> None:
                     off = moves[:, mine].mean(1) - true[:, mine].mean(1)
                     shake = np.linalg.norm(np.diff(off, 2, axis=0), axis=1)
                     row[f"{stage}_{part}_shake_cm"] = 100 * shake.mean()
-            if "ball" not in data:
-                rows[run] = {k: round(float(v), 3) for k, v in row.items()}
-                print(run, rows[run], flush=True)
-                continue
-            place = data["ball"]
-            at = place[:, :3, :3] @ data["middle"] + place[:, :3, 3]
-            at = at @ matrix[:3, :3].T + matrix[:3, 3]
-            off = 100 * np.linalg.norm(at - truth["ball_center"], axis=1)
-            row["ball_held_cm"] = off[: release + 1].mean()
-            row["ball_free_cm"] = off[release + 1 :].mean()
-            turns = place[:, :3, :3] / np.linalg.norm(place[:, :3, :1], axis=1)[..., None]
-            turns = matrix[:3, :3] / np.linalg.norm(matrix[:3, 0]) @ turns
-            told = Rotation.from_matrix(truth["ball_rotation"])
-            mine = Rotation.from_matrix(turns)
-            # Turns since the first frame, as the axes of the asset are its own.
-            offs = (mine * mine[0].inv()) * (told * told[0].inv()).inv()
-            degrees = np.degrees(offs.magnitude())
-            row["ball_held_deg"] = degrees[: release + 1].mean()
-            row["ball_free_deg"] = degrees[release + 1 :].mean()
-            row["released"] = int(data["released"]) if data["released"].ndim == 0 else -1
             rows[run] = {k: round(float(v), 3) for k, v in row.items()}
             print(run, rows[run], flush=True)
     with open(f"{folder}/scenes.json", "w") as file:
