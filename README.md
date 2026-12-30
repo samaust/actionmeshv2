@@ -473,6 +473,18 @@ wide there. `--video_size 448` (a multiple of 14, also for `scene_to_4d.py`) sho
 times as many patches. It is **experimental**: the model is trained with 224 only, and the 128 nodes that
 move the asset stay as many.
 
+On 46 frames of a guitarist seen from the waist up ([8927843](https://www.pexels.com/video/8927843/), frames 36 to 81, three
+seeds each), of the finger joints that move by more than a sixth of the palm, those that the animation keeps within a
+sixth of the palm of the video:
+
+| | `--video_size 224` | `--video_size 448` |
+|---|---|---|
+| Picking hand (small, quick moves) | 7 to 19% | 21 to 32% |
+| Fretting hand (a chord change) | 2 to 3% | 1 to 3% |
+
+The middle finger that stretches out for the chord does not move at either size, nor when the model sees the hand
+alone. With 512 nodes instead of 128, the animation falls apart.
+
 `examples/fingers/` measures how well the fingers of an animation follow those of a real video:
 `prepare.py` cuts the frames and masks, `reference.py` finds the joints of the hands in the video at its full size
 (needs mediapipe), `tracks.py` follows the Gaussians of an animation made with `--skin` in the pictures, and
