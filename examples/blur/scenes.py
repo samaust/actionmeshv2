@@ -78,6 +78,8 @@ def main() -> None:
             np.savez(
                 path,
                 view=cameras.viewmats[0],
+                nodes=animation.node_indices,
+                seed=amv2.config.seed,
                 **{
                     stage: np.array([f.positions.cpu().numpy()[solid] for f in moved])
                     for stage, moved in both.items()

@@ -65,7 +65,6 @@ def main() -> None:
                     torch.from_numpy(camera.viewmat)[None].float().cuda(),
                     torch.from_numpy(camera.cropped((left, top, side), size))[None].float().cuda(),
                     size,
-                    size,
                 )
                 colors, alpha = shown[0][0], shown[1][0]
                 mine = ((colors + 1 - alpha).clamp(0, 1) * 255).byte().cpu().numpy()
