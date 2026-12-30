@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 from actionmeshv2.pipeline import ActionMeshV2
+from actionmeshv2.representations.gaussians.bodies import load_body
 from actionmeshv2.representations.gaussians.representation import GaussiansConfig
 from actionmeshv2.scene import _animated, _Video
 from actionmeshv2.video import load_frames
@@ -28,6 +29,9 @@ def main() -> None:
     parser.add_argument("--names", nargs="+", required=True)
     parser.add_argument("--seeds", nargs="+", type=int, default=[0])
     parser.add_argument("--low_vram", action="store_true")
+    parser.add_argument(
+        "--bodies", help="Folder of what body.py wrote: the arms follow NAME.npz"
+    )
     args = parser.parse_args()
     os.makedirs(args.output, exist_ok=True)
     amv2 = ActionMeshV2.from_pretrained(
@@ -60,6 +64,9 @@ def main() -> None:
             amv2.config.seed = seed
             alone.clear()
             frames = load_frames(f"{args.throw}/videos/{name}")
+            body = None
+            if args.bodies:
+                body = load_body(f"{args.bodies}/{name}.npz", np.arange(len(frames)))
             video = _Video(frames, 44.0, None, follow=True, new_hands=False)
             animation, cameras, _ = _animated(
                 amv2,
@@ -68,7 +75,7 @@ def main() -> None:
                 masks_of(name, "person"),
                 masks_of(name, "ball"),
                 0,
-                None,
+                body,
                 None,
             )
             # Which Gaussians are measured, the same ones each time.
