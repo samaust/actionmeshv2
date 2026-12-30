@@ -452,6 +452,8 @@ def reach(
         beside = np.full((len(arms), len(run)), np.inf)
         for a, arm in enumerate(arms):
             hand = arm.index[arm.hand & solid[arm.index]]
+            if not len(hand):
+                continue
             for k, t in enumerate(run):
                 ray = places[t] - cameras.eyes[t]
                 ray /= np.linalg.norm(ray)

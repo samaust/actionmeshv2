@@ -177,6 +177,7 @@ def track_object(
     places = _places(sights, holds, cameras, others, length)
     count = len(sights)
     phases = find_phases(places, cameras, count, length, ground)
+    _gone(phases, places, frames[0].size)
     later = phases.arcs.max() > 1 or (phases.arcs.max() and phases.held[-1])
     # Up to where it bounces, or is caught.
     until = int(phases.frames(1)[-1]) + 1 if later else count
@@ -453,6 +454,18 @@ def _places(
         [x.positions.cpu()[solid].double().numpy() for x in others],
         length,
     )
+
+
+def _gone(phases: Phases, seen: Seen, size: tuple[int, int]) -> None:
+    """An object that flies out of the picture for good flies on: nothing tells that it is
+    held again. The last hold becomes, in place, a part of the flight before it."""
+    last = phases.holds()[-1]
+    if not phases.arcs.any() or not phases.held[-1] or seen.frames[-1] >= last[0]:
+        return
+    (a, b), (t, u) = seen.pixels[-2:], seen.frames[-2:]
+    after = b + (b - a) / (u - t)
+    if (after < 0).any() or (after > size).any():
+        phases.arcs[last] = phases.arcs[last[0] - 1]
 
 
 def _through(
