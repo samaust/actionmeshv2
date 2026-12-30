@@ -462,7 +462,7 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 |---|---|---|---|
 | Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.2, 0.2 cm (1.1, 0.4) | 90% (90%) | 32-51, 69-78 (33-51, 70-78) |
 | Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.3, 0.2, 0.2 cm (0.4, 0.3, 0.1) | 91% (91%) | 10-58, 69-82, 91-95 (12-57, 70-86, 91-95) |
-| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.05 cm, 0.5 at most (0.2, 0.9) | 86% (87%) | 0-79 (0-79) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.04 cm, 0.5 at most (0.2, 0.9) | 86% (87%) | 0-79 (0-79) |
 
 - On frames that are left out when they are painted, the new hands share 71% of the outline of the hands of the video (62%
   for those of the splats), and their colors are 20 of 255 off (26).
@@ -479,17 +479,18 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 - The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, which
   is not all found.
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
-- The tango was run again since arm and hand are one and the forearm is straight, with the camera of the run before, which
+- The tango was run again since hands are one piece and the forearm is straight, with the camera of an earlier run, which
   hardly moves. The beach, the high-five and the numbers with `--keep_hands` are from before.
-- In the tango, the part of the forearm that comes with a hand is at most 0.4 degrees off the rest of it for her two arms, 0.3
-  and 2.3 for his. Her held wrist bends by up to 68 degrees: his hand hides hers, so how it lies there is a guess.
-- In the tango, her hand is inside his all along: the splat has none, she gets a new one. Each splat has one arm that the
-  other person hides, 19 and 24 cm off at its end: both are replaced. His hand then lies on her back, as in the video, and
-  hers, which the video never shows, on the back of his arm (0.02 to 0.03 cm from the other person). At the start his
-  hand is hidden where the video shows its fingertips, and at the end some of its fingers go into her back. The sleeve
-  of his new arm frays where it turns the most, and her hidden hand moves too fast when its place
-  changes. In this run the knuckles of his hidden hand cracked open in frames 14 to 26, by up to 3.4 cm. Since hands are one
-  piece, they do not (0.3 cm, on what this run left before the hands are joined).
+- In the tango, the part of the forearm that comes with a hand is at most 0.2 degrees off the rest of it for her two arms and
+  his hidden one, and 4.8 (median 1.5) for the one that holds her hand. Her held wrist bends by up to 66 degrees: his
+  hand hides hers, so how it lies there is a guess.
+- In the tango, her hand is inside his all along: the splat has none, she gets a new one. Each splat has one arm that
+  the other person hides, 19 and 25 cm off at its end: both are replaced. His hand then lies on her back, as in the
+  video, and hers, which the video never shows, on the back of his arm (0.02 to 0.03 cm from the other person, but 0.5
+  to 1.7 cm for 14 of 160 frames, 80 for each hand). At the start his hand is beside her, where the video shows its
+  fingertips on her back, and at the end his forefinger stands off it. The sleeve of his new arm frays where it turns
+  the most, and her hidden hand moves too fast when its place changes. The knuckles of his hidden hand stay closed;
+  before hands were one piece, they cracked open in frames 14 to 26, by up to 3.4 cm.
 
 A clip of 80 to 96 frames takes 15 to 20 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
