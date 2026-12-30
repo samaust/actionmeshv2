@@ -796,6 +796,89 @@ def bend(
     return out, turned
 
 
+def bone_turns(
+    points: np.ndarray, fingers: Fingers
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(T, B, 3, 3) how the palm turns from the frame of the asset, then how each bone of each
+    finger does from the one before, (T, 3) the wrist, and (T,) the size of the hand.
+
+    Args:
+        points: (T, N, 3) those of the arm.
+    """
+    count = 1 + sum(len(finger) for finger in fingers.bones)
+    turns = np.tile(np.eye(3), (len(points), count, 1, 1))
+    wrists, sizes = np.empty((len(points), 3)), np.empty(len(points))
+    rest = fingers.rest[fingers.palm]
+    for t, now in enumerate(points):
+        palm, move = _carried(now, fingers, fingers.palm)
+        turns[t, 0], wrists[t] = palm, palm @ fingers.wrist + move
+        spread = now[fingers.palm].var(axis=0).sum() / rest.var(axis=0).sum()
+        sizes[t] = np.sqrt(spread)
+        column = 1
+        for finger in fingers.bones:
+            before = palm
+            for own, _ in finger:
+                if own.sum() >= FEWEST:
+                    turn, _ = _carried(now, fingers, own)
+                    turns[t, column] = before.T @ turn
+                    before = turn
+                column += 1
+    return turns, wrists, sizes
+
+
+def posed_as(
+    points: np.ndarray,
+    fingers: Fingers,
+    turns: np.ndarray,
+    moves: np.ndarray,
+    much: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(N, 3) the points of an arm, its fingers in some pose, and (N, 3, 3) how they turn. The
+    palm stays.
+
+    Args:
+        points: (N, 3) those of the arm in a frame.
+        turns, moves: (B, 3, 3) and (B, 3) how each bone turns from the frame of the asset,
+            and where it is then, both as seen from the palm, from the wrist.
+        much: The part of the way there, from 0 to 1.
+    """
+    now, wrists, sizes = bone_turns(points[None], fingers)
+    palm, start, size = now[0, 0], wrists[0], sizes[0]
+    # How each bone goes there. One without points goes as the one before.
+    ways, starts, ends = [np.eye(3)], [start], [start]
+    column = 1
+    for finger in fingers.bones:
+        before = 0
+        for own, _ in finger:
+            if own.sum() >= FEWEST:
+                turn, _ = _carried(points, fingers, own)
+                middle = size * (fingers.rest[own].mean(axis=0) - fingers.wrist)
+                middle = turns[column] @ middle + size * moves[column]
+                ways.append(palm @ turns[column] @ turn.T)
+                starts.append(points[own].mean(axis=0))
+                ends.append(palm @ middle + start)
+                before = column
+            else:
+                ways.append(ways[before])
+                starts.append(starts[before])
+                ends.append(ends[before])
+            column += 1
+    away, near = cKDTree(fingers.skin).query(fingers.rest, k=4)
+    close = 1 / np.maximum(away, 1e-9)
+    share = (fingers.tied[near] * close[..., None]).sum(axis=1)
+    share /= share.sum(axis=1, keepdims=True)
+    share *= fingers.whole[:, None]
+    share[:, 0] += 1 - fingers.whole
+    way = np.array(ways)
+    offsets = np.array(ends) - np.einsum("bij,bj->bi", way, np.array(starts))
+    turned = np.einsum("nb,bij->nij", share, way)
+    out = np.einsum("nij,nj->ni", turned, points) + share @ offsets
+    out = points + much * (out - points)
+    turned = np.eye(3) + much * (turned - np.eye(3))
+    u, _, vt = np.linalg.svd(turned)
+    return out, u @ vt
+
+
 def _carried(
     points: np.ndarray, fingers: Fingers, own: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:

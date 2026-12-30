@@ -14,12 +14,14 @@ show it.
 """
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 import torch
 from actionmeshv2.representations.gaussians.bodies import (
     _fades,
+    _placed_at,
     _reached,
     _swung,
     Arm,
@@ -34,10 +36,12 @@ from actionmeshv2.representations.gaussians.gaussians import Gaussians
 from actionmeshv2.representations.gaussians.hands import (
     bent,
     pose,
+    posed_as,
     skin_of,
     wrap,
     wrist,
 )
+from actionmeshv2.representations.gaussians.holds import HeldHand, find_hold
 from actionmeshv2.representations.gaussians.resting import lie_on, palm_way
 from actionmeshv2.representations.gaussians.steady import slowly
 from actionmeshv2.representations.gaussians.unseen import UnseenHand, find_unseen
@@ -86,6 +90,7 @@ HOLE = 3  # frames that a contact may be lost for
 HOLDING = (
     40.0  # degrees that the fingers of a hand that holds another one are bent, at least
 )
+HELD = 24  # frames of a contact, from which two hands may keep the same hold
 AROUND_IT = np.radians(24)  # how much more it bends at each joint around a hidden one
 # Share of a hand that a picture shows at least, to tell what it touches; and how close to it
 # in a picture, in sizes of the hand, something hides it
@@ -251,9 +256,15 @@ def join_hands(
     contacts = []
     moves = [np.full((len(p.arms), count, 3), np.nan) for p in people]
     spins = [np.zeros((len(p.arms), count, 3)) for p in people]
-    clasped, holding = [], []
+    clasped, holding, held = [], [], []
     for a, b, run, shifts in _contacts(first, second, height):
         contacts.append(Contact((a, b), (int(run[0]), int(run[-1]))))
+        hold = _one_hold(people, (a, b), run, height)
+        if hold is not None:
+            for k, (arm, move, spin) in enumerate(hold):
+                moves[k][arm, run], spins[k][arm, run] = move, spin
+            held.append(((a, b), run))
+            continue
         if _known(first, a) and _known(second, b):
             for k, (arm, frames, move, spin) in enumerate(
                 _clasped(people, (a, b), run, shifts, height)
@@ -272,7 +283,10 @@ def join_hands(
     joined = [np.isfinite(move[:, :, 0]) for move in moves]
     told = []
     for k in range(2):
-        people[k] = _with_hands(people[k], moves[k], told, spins=spins[k])
+        exact = [arms[k] for arms, _ in held]
+        people[k] = _with_hands(people[k], moves[k], told, spins=spins[k], exact=exact)
+    for arms, run in held:
+        _pressed(people, arms, run, height / 1.7)
     for arms, run, frames in clasped:
         _wrapped(people, arms, run, height / 1.7)
         _pressed(people, arms, frames, height / 1.7)
@@ -360,6 +374,73 @@ def _clasped(
             moves[k, n] -= short
             moves[1 - k, n] -= short
     return [(arm, frames, moves[k], turns[k]) for k, arm in enumerate(arms)]
+
+
+def _one_hold(
+    people: list[Person], arms: tuple[int, int], run: np.ndarray, height: float
+) -> list[tuple[int, np.ndarray, np.ndarray]] | None:
+    """For each of two hands of which one holds the other, that it hides, over a long run of
+    frames: the arm, and (K, 3) the moves of its wrist and its spins there, for both to stay
+    in the same hold. Their fingers are bent for it, in place. None if they do not look like
+    it: they are then laid on each other as they are."""
+    limbs = [person.arms[arm] for person, arm in zip(people, arms, strict=True)]
+    if len(run) < HELD or any(limb.fingers is None for limb in limbs):
+        return None
+    if limbs[0].hidden == limbs[1].hidden:
+        return None
+    first = 0 if limbs[0].hidden else 1  # the hidden one
+    hands = []
+    for person, limb in zip(people, limbs, strict=True):
+        points = np.stack([_points(person.frames[t])[limb.index] for t in run])
+        hands.append(
+            HeldHand(
+                points,
+                limb.fingers,
+                _elbows(points, limb),
+                [person.masks[t] for t in run],
+                None if limb.bare is None else [limb.bare[t] for t in run],
+            )
+        )
+    holder = hands[1 - first]
+    if np.median([bent(x, holder.fingers) for x in holder.points]) < HOLDING:
+        return None
+    cameras = people[0].cameras
+    cameras = replace(cameras, viewmats=cameras.viewmats[run])
+    hold = find_hold(hands[first], holder, cameras, height / 1.7)
+    if hold is None:
+        return None
+    out = []
+    _, _, parts = _fades(len(people[0].frames), run)
+    for k, (person, limb) in enumerate(zip(people, limbs, strict=True)):
+        i = k if first == 0 else 1 - k
+        index = torch.from_numpy(limb.index)
+        for t, frame in enumerate(person.frames):
+            much = parts[:, t].sum()
+            if not much:
+                continue
+            points = _points(frame)[limb.index]
+            posed, turned = posed_as(points, limb.fingers, *hold.bones[i], much)
+            person.frames[t] = _placed_at(frame, index, posed, turned)
+        out.append((arms[k], hold.moves[i].copy(), hold.turns[i]))
+    # Where an arm is too short, that of the other person does the rest.
+    for n, t in enumerate(run):
+        for k in (0, 1, 0):
+            now = _points(people[k].frames[t])[limbs[k].index]
+            move = out[k][1][n]
+            short = move - _reached(now, limbs[k], move)
+            out[0][1][n] -= short
+            out[1][1][n] -= short
+    return out
+
+
+def _elbows(points: np.ndarray, limb: Arm) -> np.ndarray:
+    """(T, 3) where the forearm of an arm starts, from its (T, N, 3) points."""
+    lower = limb.share > 0.5 if limb.lower is None else limb.lower > 0.9
+    lower = np.flatnonzero(lower & (limb.fingers.whole <= 0))
+    if not len(lower):
+        lower = np.flatnonzero(limb.fingers.whole <= 0)
+    away = np.linalg.norm(limb.fingers.rest[lower] - limb.fingers.wrist, axis=1)
+    return points[:, lower[away >= np.quantile(away, 0.9)]].mean(axis=1)
 
 
 def _held(
@@ -505,6 +586,7 @@ def _with_hands(
     told: list[float],
     kept: np.ndarray | None = None,
     spins: np.ndarray | None = None,
+    exact: Sequence[int] = (),
 ) -> Person:
     """Someone whose hands moved, slowly before and after.
 
@@ -513,6 +595,7 @@ def _with_hands(
         told: The lengths of these moves are added to it.
         kept: (A, T) booleans, where a hand has to stay.
         spins: (A, T, 3) how each hand turns about the wrist, there.
+        exact: The arms whose moves are not to be changed at all.
     """
     frames = list(person.frames)
     for k, arm in enumerate(person.arms):
@@ -534,6 +617,8 @@ def _with_hands(
         if spins is not None:
             values = np.stack([spins[k, known[x]] for x in (before, after)])
             turns = slowly((parts[..., None] * values).sum(axis=0), LINGER, trust)
+        if k in exact:
+            total[known], turns[known] = moves[k, known], spins[k, known]
         for t in np.flatnonzero(total.any(axis=1)):
             frames[t] = _swung(
                 frames[t], _points(frames[t]), arm, total[t], turns[t], along[t]

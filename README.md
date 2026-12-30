@@ -200,6 +200,10 @@ orientation, place and size.
   below are with 3840 pixels wide ones), and tell in the file which hands it looked at: `sure` (T, J) booleans, by bone
   (`hand_valid_mask` in its code, for all the bones of the left hand, then of the right one). The other hands are posed as in
   the sure frames around, without jumps. Without `sure`, all frames are as good.
+- **Hands that hold each other.** Where a hand hides the other one and is closed around it for a second or more, both keep
+  the same hold in all these frames, as dancers do: palm to palm, the fingers opened, then closed around the other hand. It
+  is the hold that fits all the pictures best: the skin that they show, the hand in front, and the end of both arms. Only
+  the angle of the hidden palm on the other one stays a guess, a plausible one.
 - **A hand out of a sleeve** is found by its color in the pictures, as the outline of the person does not tell where it is in
   front of the clothes: to paint it, and to place it when it touches another one.
 - **A hand that lies on the other person** is put on their skin, its palm to it, and not through it. How far a hand is cannot
@@ -482,9 +486,15 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 - The tango was run again since hands are one piece and the forearm is straight, with the camera of an earlier run, which
   hardly moves. The beach, the high-five and the numbers with `--keep_hands` are from before.
 - In the tango, the part of the forearm that comes with a hand is at most 0.2 degrees off the rest of it for her two arms and
-  his hidden one, and 4.8 (median 1.5) for the one that holds her hand. Her held wrist bends by up to 66 degrees: his
-  hand hides hers, so how it lies there is a guess.
-- In the tango, her hand is inside his all along: the splat has none, she gets a new one. Each splat has one arm that
+  his hidden one, and 4.8 (median 1.5) for the one that holds her hand.
+- The held hands of the tango were on the edge of each other before they had one hold for the whole clip: the closest
+  points touched, but the palms were 8.4 cm apart (median, 10.8 at most), with 8% of the skin of her hand within 1 cm of
+  his, and the hold changed by 30 degrees. With one hold, the palms are 1.6 cm apart (1.7 at most), with 42% of her skin
+  on his hand (38% at least), it changes by 0.7 degrees at most, and her wrist bends by up to 32 degrees (74). The outline
+  shared with the video stays the same (86%), and the parts of the two forearms are 0.4 and 1.4 degrees off at most. These
+  numbers come from joining the saved motion of the last run again, without a GPU; the table is from that run, before it.
+- In the tango, his hand hides most of hers all along: only the tips of her fingers show, in about half of the frames. The
+  splat has no hand there, she gets a new one. Each splat has one arm that
   the other person hides, 19 and 25 cm off at its end: both are replaced. His hand then lies on her back, as in the
   video, and hers, which the video never shows, on the back of his arm (0.02 to 0.03 cm from the other person, but 0.5
   to 1.7 cm for 14 of 160 frames, 80 for each hand). At the start his hand is beside her, where the video shows its
