@@ -14,17 +14,21 @@ done here (``to_raw``), with the least noise that it knows.
 It redraws the whole picture, each frame without the others. So what was sharp changes too,
 and flickers. ``blend`` keeps it only where something moves enough to be blurred.
 
-This file needs only numpy, OpenCV and PyTorch, and the ``rawmoment`` package for the model:
+This file needs only numpy, OpenCV, tqdm and PyTorch, and the ``rawmoment`` package for the model:
 its versions of diffusers and transformers are not those of the rest of this repository, so it
 runs in an environment of its own (see inference/deblur_video.py).
 """
 
 import math
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
 
 import cv2
 import numpy as np
 import torch
+from tqdm import tqdm
 
 # What RawMoment was trained with (section A of its supplementary material).
 BLACK = 1 / 16  # level of black in the RAW picture
@@ -91,13 +95,17 @@ def _fade(size: int) -> np.ndarray:
 class RawMoment:
     """The model.
 
+    Its two parts are never on the GPU together: the pictures of a video are all encoded, then
+    all restored, then all decoded. This is what a card of 24 GB needs, and changes nothing in
+    the result. The part that waits is in the memory of the computer (some 20 GB).
+
     Args:
         folder: Clone of its repository, with ``weights/`` and ``pretrained_models/`` as its
             README tells.
         size: Side of the squares that it restores: 512 or 1024, each has its weights.
         steps: Of the sampler. More look sharper, and are further from the truth (see
             examples/blur/README.md): 5, not the 40 of the paper.
-        device: Where it runs. It takes 30 GB with squares of 1024 pixels.
+        device: Where it runs.
     """
 
     def __init__(
@@ -107,7 +115,7 @@ class RawMoment:
         from rawmoment.utils import read_config
 
         config = read_config(os.path.join(folder, "configs", f"stage2_{size}.yaml"))
-        config["device"] = device
+        config["device"] = "cpu"
         config["model"]["gradient_checkpointing"] = False
         for key in ("base", "stage1_weights", "stage2_weights"):
             config["model"][key] = os.path.join(folder, config["model"][key])
@@ -115,41 +123,148 @@ class RawMoment:
         self.model = build_stage2(config, load_trained=True).eval().requires_grad_(False)
         self.size, self.steps, self.device = size, steps, device
 
-    @torch.inference_mode()
     def __call__(self, picture: np.ndarray, seed: int = 0) -> np.ndarray:
-        """A (size, size, 3) picture in [0, 1], restored. All frames of a video take the same
-        ``seed``: the same noise at the same place flickers less."""
-        values, where, settings = to_raw(picture, seed)
-        batch = {
-            "raw_values": values[None].to(self.device),
-            "cfa_mask": where[None].to(self.device),
-            "physical_params": settings[None].to(self.device),
-        }
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            restored = self.model.restore(batch, steps=self.steps, seed=seed)[0]
-        return restored.float().permute(1, 2, 0).cpu().numpy()
+        """A (size, size, 3) picture in [0, 1], restored. For several, ``many`` is much
+        faster: the parts of the model move only once."""
+        return next(self.many([lambda: picture], seed))
+
+    def many(
+        self, pictures: list[Callable[[], np.ndarray]], seed: int = 0
+    ) -> Iterator[np.ndarray]:
+        """(size, size, 3) pictures in [0, 1], restored, in the same order.
+
+        Args:
+            pictures: Functions that give them, called when each is needed.
+            seed: The same for all: the same noise at the same place flickers less.
+        """
+        stage1, denoiser = self.model.stage1, self.model.denoiser
+        codes = []
+        with self._on_device(stage1):
+            for picture in tqdm(pictures, desc="Encoding", unit="square"):
+                values, where, _ = self._raw(picture(), seed)
+                with self._running():
+                    codes.append(stage1.raw_posterior(values, where)[0].cpu())
+        with self._on_device(denoiser):
+            for i, picture in enumerate(tqdm(pictures, desc="Restoring", unit="square")):
+                raw = self._raw(picture(), seed)
+                with self._running():
+                    codes[i] = self._sampled(raw, codes[i].to(self.device), seed).cpu()
+        with self._on_device(stage1):
+            for code in tqdm(codes, desc="Decoding", unit="square"):
+                with self._running():
+                    restored = stage1.decode(code.to(self.device)).clamp(0, 1)[0]
+                    restored = restored.float().permute(1, 2, 0).cpu().numpy()
+                yield restored
+
+    def _raw(self, picture: np.ndarray, seed: int) -> list[torch.Tensor]:
+        """What ``to_raw`` gives, on the device, as a batch of one."""
+        return [part[None].to(self.device) for part in to_raw(picture, seed)]
+
+    def _sampled(
+        self, raw: list[torch.Tensor], code: torch.Tensor, seed: int
+    ) -> torch.Tensor:
+        """The code of the restored picture, from that of the RAW one: the middle of
+        ``Stage2Model.restore`` of RawMoment, the same step by step."""
+        from diffusers import FlowMatchEulerDiscreteScheduler
+        from rawmoment.models.stage2 import configure_schedule
+
+        generator = torch.Generator(device=code.device).manual_seed(seed)
+        latents = torch.randn(
+            code.shape, device=code.device, dtype=code.dtype, generator=generator
+        )
+        spatial, conditions = self.model.denoiser.encode_conditions(*raw)
+        config = self.model.scheduler.config
+        scheduler = FlowMatchEulerDiscreteScheduler.from_config(config)
+        tokens = code.shape[-2] * code.shape[-1]
+        configure_schedule(scheduler, self.steps, tokens, code.device)
+        for step in scheduler.timesteps:
+            sigma = (step / config.num_train_timesteps).expand(len(code))
+            velocity = self.model.denoiser(latents, code, spatial, conditions, sigma)
+            latents = scheduler.step(velocity, step, latents, return_dict=False)[0]
+        return latents
+
+    @contextmanager
+    def _running(self) -> Iterator[None]:
+        """Without gradients, in the precision that RawMoment was tested with."""
+        kind = torch.device(self.device).type
+        with torch.inference_mode(), torch.autocast(kind, dtype=torch.bfloat16):
+            yield
+
+    @contextmanager
+    def _on_device(self, part: torch.nn.Module) -> Iterator[None]:
+        """A part of the model on the device, then back."""
+        part.to(self.device)
+        try:
+            yield
+        finally:
+            part.to("cpu")
+            if torch.device(self.device).type == "cuda":
+                torch.cuda.empty_cache()
+
+
+def restore_all(
+    frames: list[np.ndarray], model, boxes: list[tuple[int, int, int, int] | None]
+) -> Iterator[np.ndarray]:
+    """(H, W, 3) uint8 frames, each restored within a box (x0, y0, x1, y1) (None:
+    everywhere), in the same order.
+
+    Args:
+        frames: The frames, of any sizes.
+        model: Restores squares of ``model.size`` pixels, one by one, or all of them in
+            its own order if it has ``many`` (``RawMoment``).
+        boxes: Where the subject is in each.
+    """
+    corners = []
+    for frame, box in zip(frames, boxes, strict=True):
+        height, width = frame.shape[:2]
+        large = max(height, model.size), max(width, model.size)
+        corners.append(tiles(box or (0, 0, width, height), model.size, *large))
+    squares = [
+        partial(_square, frame, y, x, model.size)
+        for frame, places in zip(frames, corners)
+        for y, x in places
+    ]
+    if hasattr(model, "many"):
+        restored = model.many(squares)
+    else:
+        restored = (model(square()) for square in squares)
+    for frame, box, places in zip(frames, boxes, corners):
+        parts = [next(restored) for _ in places]
+        yield _joined(frame, box, places, parts, model.size)
+    restored.close()  # nothing stays on the GPU
 
 
 def restore(
     frame: np.ndarray, model, box: tuple[int, int, int, int] | None = None
 ) -> np.ndarray:
-    """An (H, W, 3) uint8 frame restored within a box (x0, y0, x1, y1) (None: everywhere).
+    """One frame, as ``restore_all``."""
+    return next(restore_all([frame], model, [box]))
 
-    Args:
-        frame: The frame.
-        model: Restores squares of ``model.size`` pixels (``RawMoment``).
-        box: Where the subject is.
-    """
-    size, (height, width) = model.size, frame.shape[:2]
-    down, right = max(0, size - height), max(0, size - width)
-    # Pictures smaller than a square go on as in a mirror.
+
+def _large(frame: np.ndarray, size: int) -> np.ndarray:
+    """A frame in [0, 1]. One smaller than a square goes on as in a mirror."""
+    down, right = (max(0, size - length) for length in frame.shape[:2])
     large = cv2.copyMakeBorder(frame, 0, down, 0, right, cv2.BORDER_REFLECT_101)
-    large = large.astype(np.float32) / 255
+    return large.astype(np.float32) / 255
+
+
+def _square(frame: np.ndarray, y: int, x: int, size: int) -> np.ndarray:
+    return _large(frame, size)[y : y + size, x : x + size]
+
+
+def _joined(
+    frame: np.ndarray,
+    box: tuple[int, int, int, int] | None,
+    places: list[tuple[int, int]],
+    parts: list[np.ndarray],
+    size: int,
+) -> np.ndarray:
+    """A frame with the restored squares in it, at their corners (y, x)."""
+    large = _large(frame, size)
     total, weights = np.zeros_like(large), np.zeros((*large.shape[:2], 1), np.float32)
     fade = _fade(size)
-    for y, x in tiles(box or (0, 0, width, height), size, *large.shape[:2]):
+    for (y, x), new in zip(places, parts, strict=True):
         part = large[y : y + size, x : x + size]
-        new = model(part)
         # A generated picture may have another tint: blur does not change it.
         tint = cv2.GaussianBlur(part, (0, 0), COLOR) - cv2.GaussianBlur(
             new, (0, 0), COLOR
@@ -164,6 +279,7 @@ def restore(
         inside[box[1] : box[3], box[0] : box[2]] = 1
         inside = cv2.GaussianBlur(inside, (0, 0), AROUND / 6)[..., None]
         result = large + (result - large) * inside * known
+    height, width = frame.shape[:2]
     result = np.clip(result[:height, :width] * 255, 0, 255)
     return result.round().astype(np.uint8)
 

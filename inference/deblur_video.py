@@ -23,7 +23,14 @@ import time
 
 import cv2
 import numpy as np
-from actionmeshv2.deblur import blend, blur_lengths, box_of, RawMoment, restore
+import torch
+from actionmeshv2.deblur import (
+    blend,
+    blur_lengths,
+    box_of,
+    RawMoment,
+    restore_all,
+)
 
 
 def _read(path: str) -> list[np.ndarray]:
@@ -45,6 +52,7 @@ def _read(path: str) -> list[np.ndarray]:
 
 
 def main() -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -95,19 +103,34 @@ def main() -> None:
     lengths = None if args.everywhere else blur_lengths(frames, args.shutter)
     model = RawMoment(args.rawmoment, args.size, args.steps, args.device)
     os.makedirs(args.output, exist_ok=True)
-    start, count = time.perf_counter(), 0
-    for t, frame in enumerate(frames):
-        result = frame
-        still = lengths is not None and not (lengths[t] >= args.least).any()
-        if not still and not (args.masks and boxes[t] is None):
-            result = restore(frame, model, boxes[t])
-            count += 1
-            if lengths is not None:
-                result = blend(frame, result, lengths[t], args.least)
+
+    def save(t: int, picture: np.ndarray) -> None:
         path = os.path.join(args.output, f"frame_{t:05d}.png")
-        cv2.imwrite(path, cv2.cvtColor(result, cv2.COLOR_RGB2BGR))
-    taken = time.perf_counter() - start
-    print(f"{count} of {len(frames)} frames restored, {taken / max(count, 1):.1f} s each")
+        cv2.imwrite(path, cv2.cvtColor(picture, cv2.COLOR_RGB2BGR))
+
+    chosen = []
+    for t, frame in enumerate(frames):
+        still = lengths is not None and not (lengths[t] >= args.least).any()
+        if still or (args.masks and boxes[t] is None):
+            save(t, frame)
+        else:
+            chosen.append(t)
+    start = time.perf_counter()
+    if chosen:
+        model = RawMoment(args.rawmoment, args.size, args.steps, args.device)
+        start = time.perf_counter()
+        restored = restore_all(
+            [frames[t] for t in chosen], model, [boxes[t] for t in chosen]
+        )
+        for t, result in zip(chosen, restored, strict=True):
+            if lengths is not None:
+                result = blend(frames[t], result, lengths[t], args.least)
+            save(t, result)
+    taken = (time.perf_counter() - start) / max(len(chosen), 1)
+    print(f"{len(chosen)} of {len(frames)} frames restored, {taken:.1f} s each")
+    if torch.cuda.is_available():
+        most = torch.cuda.max_memory_reserved(args.device) / 2**30
+        print(f"Most GPU memory taken: {most:.1f} GiB")
 
 
 if __name__ == "__main__":

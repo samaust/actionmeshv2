@@ -19,7 +19,7 @@ import torch
 from torch import nn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from actionmeshv2.deblur import blend, blur_lengths, box_of, RawMoment, restore
+from actionmeshv2.deblur import blend, blur_lengths, box_of, RawMoment, restore_all
 
 
 class _Norm(nn.Module):
@@ -131,15 +131,16 @@ def main() -> None:
         lengths = blur_lengths(frames, shutter)
         folders = sorted(os.listdir(f"{args.masks}/{name}"))
         seen = [pictures(f"{args.masks}/{name}/{f}") for f in folders]
-        taken = []
-        for t, frame in enumerate(frames):
-            start = time.perf_counter()
-            box = box_of(np.any([m[t][..., 0] > 127 for m in seen], axis=0))
-            new = restore(frame, model, box)
-            taken.append(time.perf_counter() - start)
+        boxes = [
+            box_of(np.any([m[t][..., 0] > 127 for m in seen], axis=0))
+            for t in range(len(frames))
+        ]
+        start = time.perf_counter()
+        for t, new in enumerate(restore_all(frames, model, boxes)):
             save(f"{args.videos}/{name}_{tag}", t, new)
-            save(f"{args.videos}/{name}_{tag}m", t, blend(frame, new, lengths[t]))
-        told = {"seconds_per_frame": float(np.median(taken)), "steps": args.steps}
+            save(f"{args.videos}/{name}_{tag}m", t, blend(frames[t], new, lengths[t]))
+        taken = (time.perf_counter() - start) / len(frames)
+        told = {"seconds_per_frame": taken, "steps": args.steps}
         with open(f"{args.videos}/{name}_{tag}.json", "w") as file:
             json.dump(told, file)
         print(name, tag, told, flush=True)
