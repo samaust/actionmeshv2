@@ -525,6 +525,9 @@ your installation (commands in [Quick start](#quick-start)):
 > `--matting birefnet` (the BiRefNet weights that TripoSplat uses), or
 > extract the subject first, e.g. with the [SAM 2 demo](https://sam2.metademolab.com/demo).
 
+> **Motion blur:** `inference/deblur_video.py` (experimental) makes a sharper copy of a badly blurred video. It helps
+> fast hands without `--body`, not with it, and harms sharp videos: see [what it does and the tests](examples/blur/README.md).
+
 ## Output
 
 | | Mesh | 3D Gaussians |

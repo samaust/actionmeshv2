@@ -1,0 +1,1629 @@
+{
+ "pictures": {
+  "half": {
+   "flicker": 3.1098,
+   "iou_ball": 0.8205,
+   "iou_person": 0.9672,
+   "lpips": 0.0562,
+   "psnr_blurred": 25.6349,
+   "psnr_still": 36.1964
+  },
+  "half_raw": {
+   "flicker": 4.5602,
+   "iou_ball": 0.8986,
+   "iou_person": 0.9668,
+   "lpips": 0.0592,
+   "psnr_blurred": 25.8969,
+   "psnr_still": 33.5338
+  },
+  "half_rawm": {
+   "flicker": 3.1774,
+   "iou_ball": 0.8907,
+   "iou_person": 0.9697,
+   "lpips": 0.0414,
+   "psnr_blurred": 26.3004,
+   "psnr_still": 35.9541
+  },
+  "half_naf": {
+   "flicker": 3.1985,
+   "iou_ball": 0.8458,
+   "iou_person": 0.9633,
+   "lpips": 0.0655,
+   "psnr_blurred": 26.925,
+   "psnr_still": 36.3965
+  },
+  "full": {
+   "flicker": 3.6793,
+   "iou_ball": 0.7095,
+   "iou_person": 0.9597,
+   "lpips": 0.0766,
+   "psnr_blurred": 22.2144,
+   "psnr_still": 35.1335
+  },
+  "full_naf": {
+   "flicker": 3.727,
+   "iou_ball": 0.7471,
+   "iou_person": 0.9551,
+   "lpips": 0.0875,
+   "psnr_blurred": 24.0237,
+   "psnr_still": 35.2978
+  },
+  "full_raw": {
+   "flicker": 4.9566,
+   "iou_ball": 0.8566,
+   "iou_person": 0.9616,
+   "lpips": 0.0664,
+   "psnr_blurred": 23.7738,
+   "psnr_still": 32.7862
+  },
+  "full_rawm": {
+   "flicker": 3.7796,
+   "iou_ball": 0.8224,
+   "iou_person": 0.9656,
+   "lpips": 0.0476,
+   "psnr_blurred": 23.7953,
+   "psnr_still": 34.5694
+  },
+  "sharp_raw": {
+   "flicker": 3.4641,
+   "iou_ball": 0.9503,
+   "iou_person": 0.9691,
+   "lpips": 0.0283,
+   "psnr_blurred": 32.555,
+   "psnr_still": 35.5952
+  },
+  "sharp_rawm": {
+   "flicker": 0.5647,
+   "lpips": 0.0037,
+   "psnr_blurred": 34.6123,
+   "psnr_still": 49.1852
+  }
+ },
+ "scenes": {
+  "sharp_0": {
+   "alone_all_cm": 7.028,
+   "alone_body_cm": 5.078,
+   "alone_body_middle_cm": 4.736,
+   "alone_body_shake_cm": 0.277,
+   "alone_arms_cm": 7.627,
+   "alone_arms_middle_cm": 6.422,
+   "alone_arms_shake_cm": 0.681,
+   "alone_hand_R_cm": 14.683,
+   "alone_hand_R_middle_cm": 11.84,
+   "alone_hand_R_shake_cm": 2.746,
+   "alone_hand_L_cm": 18.148,
+   "alone_hand_L_middle_cm": 11.319,
+   "alone_hand_L_shake_cm": 2.016,
+   "corrected_all_cm": 5.575,
+   "corrected_body_cm": 3.433,
+   "corrected_body_middle_cm": 3.073,
+   "corrected_body_shake_cm": 0.254,
+   "corrected_arms_cm": 6.482,
+   "corrected_arms_middle_cm": 5.216,
+   "corrected_arms_shake_cm": 0.631,
+   "corrected_hand_R_cm": 14.042,
+   "corrected_hand_R_middle_cm": 10.997,
+   "corrected_hand_R_shake_cm": 2.584,
+   "corrected_hand_L_cm": 16.679,
+   "corrected_hand_L_middle_cm": 9.81,
+   "corrected_hand_L_shake_cm": 1.946
+  },
+  "sharp_1": {
+   "alone_all_cm": 7.764,
+   "alone_body_cm": 5.295,
+   "alone_body_middle_cm": 4.734,
+   "alone_body_shake_cm": 0.274,
+   "alone_arms_cm": 8.324,
+   "alone_arms_middle_cm": 7.271,
+   "alone_arms_shake_cm": 0.661,
+   "alone_hand_R_cm": 28.459,
+   "alone_hand_R_middle_cm": 13.121,
+   "alone_hand_R_shake_cm": 2.791,
+   "alone_hand_L_cm": 13.111,
+   "alone_hand_L_middle_cm": 11.599,
+   "alone_hand_L_shake_cm": 1.85,
+   "corrected_all_cm": 5.943,
+   "corrected_body_cm": 3.435,
+   "corrected_body_middle_cm": 3.163,
+   "corrected_body_shake_cm": 0.257,
+   "corrected_arms_cm": 6.234,
+   "corrected_arms_middle_cm": 4.896,
+   "corrected_arms_shake_cm": 0.632,
+   "corrected_hand_R_cm": 28.264,
+   "corrected_hand_R_middle_cm": 12.156,
+   "corrected_hand_R_shake_cm": 2.67,
+   "corrected_hand_L_cm": 11.409,
+   "corrected_hand_L_middle_cm": 9.843,
+   "corrected_hand_L_shake_cm": 1.7
+  },
+  "sharp_2": {
+   "alone_all_cm": 7.441,
+   "alone_body_cm": 5.478,
+   "alone_body_middle_cm": 5.054,
+   "alone_body_shake_cm": 0.278,
+   "alone_arms_cm": 8.107,
+   "alone_arms_middle_cm": 6.982,
+   "alone_arms_shake_cm": 0.679,
+   "alone_hand_R_cm": 15.329,
+   "alone_hand_R_middle_cm": 12.683,
+   "alone_hand_R_shake_cm": 2.897,
+   "alone_hand_L_cm": 18.204,
+   "alone_hand_L_middle_cm": 11.805,
+   "alone_hand_L_shake_cm": 2.002,
+   "corrected_all_cm": 5.277,
+   "corrected_body_cm": 3.363,
+   "corrected_body_middle_cm": 3.015,
+   "corrected_body_shake_cm": 0.252,
+   "corrected_arms_cm": 6.025,
+   "corrected_arms_middle_cm": 4.734,
+   "corrected_arms_shake_cm": 0.646,
+   "corrected_hand_R_cm": 13.249,
+   "corrected_hand_R_middle_cm": 10.147,
+   "corrected_hand_R_shake_cm": 2.69,
+   "corrected_hand_L_cm": 15.112,
+   "corrected_hand_L_middle_cm": 8.06,
+   "corrected_hand_L_shake_cm": 1.874
+  },
+  "sharp_3": {
+   "alone_all_cm": 7.331,
+   "alone_body_cm": 5.433,
+   "alone_body_middle_cm": 4.843,
+   "alone_body_shake_cm": 0.276,
+   "alone_arms_cm": 7.814,
+   "alone_arms_middle_cm": 6.697,
+   "alone_arms_shake_cm": 0.703,
+   "alone_hand_R_cm": 13.788,
+   "alone_hand_R_middle_cm": 10.745,
+   "alone_hand_R_shake_cm": 2.626,
+   "alone_hand_L_cm": 19.443,
+   "alone_hand_L_middle_cm": 12.966,
+   "alone_hand_L_shake_cm": 2.039,
+   "corrected_all_cm": 5.219,
+   "corrected_body_cm": 3.247,
+   "corrected_body_middle_cm": 2.97,
+   "corrected_body_shake_cm": 0.256,
+   "corrected_arms_cm": 5.964,
+   "corrected_arms_middle_cm": 4.839,
+   "corrected_arms_shake_cm": 0.653,
+   "corrected_hand_R_cm": 12.117,
+   "corrected_hand_R_middle_cm": 8.749,
+   "corrected_hand_R_shake_cm": 2.459,
+   "corrected_hand_L_cm": 16.602,
+   "corrected_hand_L_middle_cm": 9.608,
+   "corrected_hand_L_shake_cm": 1.907
+  },
+  "sharp_4": {
+   "alone_all_cm": 7.967,
+   "alone_body_cm": 5.579,
+   "alone_body_middle_cm": 4.845,
+   "alone_body_shake_cm": 0.289,
+   "alone_arms_cm": 8.703,
+   "alone_arms_middle_cm": 7.579,
+   "alone_arms_shake_cm": 0.704,
+   "alone_hand_R_cm": 24.039,
+   "alone_hand_R_middle_cm": 13.395,
+   "alone_hand_R_shake_cm": 2.893,
+   "alone_hand_L_cm": 15.748,
+   "alone_hand_L_middle_cm": 12.907,
+   "alone_hand_L_shake_cm": 2.113,
+   "corrected_all_cm": 5.825,
+   "corrected_body_cm": 3.337,
+   "corrected_body_middle_cm": 3.062,
+   "corrected_body_shake_cm": 0.27,
+   "corrected_arms_cm": 6.396,
+   "corrected_arms_middle_cm": 5.006,
+   "corrected_arms_shake_cm": 0.66,
+   "corrected_hand_R_cm": 23.911,
+   "corrected_hand_R_middle_cm": 12.36,
+   "corrected_hand_R_shake_cm": 2.768,
+   "corrected_hand_L_cm": 13.578,
+   "corrected_hand_L_middle_cm": 10.7,
+   "corrected_hand_L_shake_cm": 1.962
+  },
+  "sharp_raw_0": {
+   "alone_all_cm": 6.942,
+   "alone_body_cm": 5.043,
+   "alone_body_middle_cm": 4.776,
+   "alone_body_shake_cm": 0.272,
+   "alone_arms_cm": 7.571,
+   "alone_arms_middle_cm": 6.4,
+   "alone_arms_shake_cm": 0.678,
+   "alone_hand_R_cm": 14.012,
+   "alone_hand_R_middle_cm": 11.083,
+   "alone_hand_R_shake_cm": 2.733,
+   "alone_hand_L_cm": 17.91,
+   "alone_hand_L_middle_cm": 11.03,
+   "alone_hand_L_shake_cm": 1.974,
+   "corrected_all_cm": 5.373,
+   "corrected_body_cm": 3.368,
+   "corrected_body_middle_cm": 2.994,
+   "corrected_body_shake_cm": 0.251,
+   "corrected_arms_cm": 6.161,
+   "corrected_arms_middle_cm": 4.958,
+   "corrected_arms_shake_cm": 0.625,
+   "corrected_hand_R_cm": 12.852,
+   "corrected_hand_R_middle_cm": 9.685,
+   "corrected_hand_R_shake_cm": 2.613,
+   "corrected_hand_L_cm": 16.409,
+   "corrected_hand_L_middle_cm": 9.512,
+   "corrected_hand_L_shake_cm": 1.898
+  },
+  "sharp_raw_1": {
+   "alone_all_cm": 7.634,
+   "alone_body_cm": 5.219,
+   "alone_body_middle_cm": 4.817,
+   "alone_body_shake_cm": 0.267,
+   "alone_arms_cm": 8.197,
+   "alone_arms_middle_cm": 7.122,
+   "alone_arms_shake_cm": 0.654,
+   "alone_hand_R_cm": 27.974,
+   "alone_hand_R_middle_cm": 12.435,
+   "alone_hand_R_shake_cm": 2.767,
+   "alone_hand_L_cm": 12.709,
+   "alone_hand_L_middle_cm": 11.189,
+   "alone_hand_L_shake_cm": 1.831,
+   "corrected_all_cm": 5.746,
+   "corrected_body_cm": 3.301,
+   "corrected_body_middle_cm": 3.003,
+   "corrected_body_shake_cm": 0.252,
+   "corrected_arms_cm": 5.995,
+   "corrected_arms_middle_cm": 4.663,
+   "corrected_arms_shake_cm": 0.628,
+   "corrected_hand_R_cm": 27.726,
+   "corrected_hand_R_middle_cm": 11.482,
+   "corrected_hand_R_shake_cm": 2.653,
+   "corrected_hand_L_cm": 11.022,
+   "corrected_hand_L_middle_cm": 9.433,
+   "corrected_hand_L_shake_cm": 1.669
+  },
+  "sharp_raw_2": {
+   "alone_all_cm": 7.32,
+   "alone_body_cm": 5.409,
+   "alone_body_middle_cm": 5.071,
+   "alone_body_shake_cm": 0.274,
+   "alone_arms_cm": 7.971,
+   "alone_arms_middle_cm": 6.845,
+   "alone_arms_shake_cm": 0.681,
+   "alone_hand_R_cm": 14.695,
+   "alone_hand_R_middle_cm": 11.933,
+   "alone_hand_R_shake_cm": 2.886,
+   "alone_hand_L_cm": 18.066,
+   "alone_hand_L_middle_cm": 11.67,
+   "alone_hand_L_shake_cm": 1.979,
+   "corrected_all_cm": 5.147,
+   "corrected_body_cm": 3.277,
+   "corrected_body_middle_cm": 2.909,
+   "corrected_body_shake_cm": 0.247,
+   "corrected_arms_cm": 5.802,
+   "corrected_arms_middle_cm": 4.497,
+   "corrected_arms_shake_cm": 0.649,
+   "corrected_hand_R_cm": 12.964,
+   "corrected_hand_R_middle_cm": 9.834,
+   "corrected_hand_R_shake_cm": 2.669,
+   "corrected_hand_L_cm": 15.051,
+   "corrected_hand_L_middle_cm": 7.996,
+   "corrected_hand_L_shake_cm": 1.873
+  },
+  "half_0": {
+   "alone_all_cm": 7.034,
+   "alone_body_cm": 4.853,
+   "alone_body_middle_cm": 4.643,
+   "alone_body_shake_cm": 0.266,
+   "alone_arms_cm": 7.692,
+   "alone_arms_middle_cm": 6.487,
+   "alone_arms_shake_cm": 0.754,
+   "alone_hand_R_cm": 16.059,
+   "alone_hand_R_middle_cm": 13.438,
+   "alone_hand_R_shake_cm": 3.532,
+   "alone_hand_L_cm": 19.112,
+   "alone_hand_L_middle_cm": 12.565,
+   "alone_hand_L_shake_cm": 2.626,
+   "corrected_all_cm": 5.647,
+   "corrected_body_cm": 3.49,
+   "corrected_body_middle_cm": 3.139,
+   "corrected_body_shake_cm": 0.243,
+   "corrected_arms_cm": 6.537,
+   "corrected_arms_middle_cm": 5.177,
+   "corrected_arms_shake_cm": 0.71,
+   "corrected_hand_R_cm": 14.133,
+   "corrected_hand_R_middle_cm": 10.936,
+   "corrected_hand_R_shake_cm": 3.402,
+   "corrected_hand_L_cm": 16.965,
+   "corrected_hand_L_middle_cm": 10.128,
+   "corrected_hand_L_shake_cm": 2.513
+  },
+  "half_1": {
+   "alone_all_cm": 7.552,
+   "alone_body_cm": 4.909,
+   "alone_body_middle_cm": 4.574,
+   "alone_body_shake_cm": 0.256,
+   "alone_arms_cm": 8.156,
+   "alone_arms_middle_cm": 6.906,
+   "alone_arms_shake_cm": 0.727,
+   "alone_hand_R_cm": 28.589,
+   "alone_hand_R_middle_cm": 14.182,
+   "alone_hand_R_shake_cm": 3.13,
+   "alone_hand_L_cm": 14.224,
+   "alone_hand_L_middle_cm": 12.688,
+   "alone_hand_L_shake_cm": 2.407,
+   "corrected_all_cm": 5.979,
+   "corrected_body_cm": 3.363,
+   "corrected_body_middle_cm": 3.07,
+   "corrected_body_shake_cm": 0.241,
+   "corrected_arms_cm": 6.33,
+   "corrected_arms_middle_cm": 4.883,
+   "corrected_arms_shake_cm": 0.707,
+   "corrected_hand_R_cm": 28.59,
+   "corrected_hand_R_middle_cm": 12.855,
+   "corrected_hand_R_shake_cm": 3.135,
+   "corrected_hand_L_cm": 12.065,
+   "corrected_hand_L_middle_cm": 10.465,
+   "corrected_hand_L_shake_cm": 2.249
+  },
+  "half_2": {
+   "alone_all_cm": 7.354,
+   "alone_body_cm": 5.175,
+   "alone_body_middle_cm": 4.834,
+   "alone_body_shake_cm": 0.266,
+   "alone_arms_cm": 8.02,
+   "alone_arms_middle_cm": 6.769,
+   "alone_arms_shake_cm": 0.72,
+   "alone_hand_R_cm": 16.11,
+   "alone_hand_R_middle_cm": 13.581,
+   "alone_hand_R_shake_cm": 3.384,
+   "alone_hand_L_cm": 19.613,
+   "alone_hand_L_middle_cm": 13.659,
+   "alone_hand_L_shake_cm": 2.63,
+   "corrected_all_cm": 5.367,
+   "corrected_body_cm": 3.324,
+   "corrected_body_middle_cm": 2.964,
+   "corrected_body_shake_cm": 0.238,
+   "corrected_arms_cm": 6.087,
+   "corrected_arms_middle_cm": 4.588,
+   "corrected_arms_shake_cm": 0.691,
+   "corrected_hand_R_cm": 14.816,
+   "corrected_hand_R_middle_cm": 11.85,
+   "corrected_hand_R_shake_cm": 3.246,
+   "corrected_hand_L_cm": 15.389,
+   "corrected_hand_L_middle_cm": 8.444,
+   "corrected_hand_L_shake_cm": 2.459
+  },
+  "half_raw_0": {
+   "alone_all_cm": 7.032,
+   "alone_body_cm": 4.912,
+   "alone_body_middle_cm": 4.692,
+   "alone_body_shake_cm": 0.272,
+   "alone_arms_cm": 7.71,
+   "alone_arms_middle_cm": 6.389,
+   "alone_arms_shake_cm": 0.655,
+   "alone_hand_R_cm": 16.251,
+   "alone_hand_R_middle_cm": 13.564,
+   "alone_hand_R_shake_cm": 2.714,
+   "alone_hand_L_cm": 18.227,
+   "alone_hand_L_middle_cm": 11.414,
+   "alone_hand_L_shake_cm": 2.077,
+   "corrected_all_cm": 5.72,
+   "corrected_body_cm": 3.416,
+   "corrected_body_middle_cm": 3.068,
+   "corrected_body_shake_cm": 0.25,
+   "corrected_arms_cm": 6.666,
+   "corrected_arms_middle_cm": 5.196,
+   "corrected_arms_shake_cm": 0.61,
+   "corrected_hand_R_cm": 16.079,
+   "corrected_hand_R_middle_cm": 13.18,
+   "corrected_hand_R_shake_cm": 2.57,
+   "corrected_hand_L_cm": 16.708,
+   "corrected_hand_L_middle_cm": 9.826,
+   "corrected_hand_L_shake_cm": 2.018
+  },
+  "half_raw_1": {
+   "alone_all_cm": 7.667,
+   "alone_body_cm": 5.02,
+   "alone_body_middle_cm": 4.646,
+   "alone_body_shake_cm": 0.276,
+   "alone_arms_cm": 8.308,
+   "alone_arms_middle_cm": 7.103,
+   "alone_arms_shake_cm": 0.646,
+   "alone_hand_R_cm": 29.56,
+   "alone_hand_R_middle_cm": 14.674,
+   "alone_hand_R_shake_cm": 2.672,
+   "alone_hand_L_cm": 13.464,
+   "alone_hand_L_middle_cm": 11.989,
+   "alone_hand_L_shake_cm": 1.961,
+   "corrected_all_cm": 6.034,
+   "corrected_body_cm": 3.375,
+   "corrected_body_middle_cm": 3.087,
+   "corrected_body_shake_cm": 0.254,
+   "corrected_arms_cm": 6.481,
+   "corrected_arms_middle_cm": 5.011,
+   "corrected_arms_shake_cm": 0.614,
+   "corrected_hand_R_cm": 29.454,
+   "corrected_hand_R_middle_cm": 13.882,
+   "corrected_hand_R_shake_cm": 2.62,
+   "corrected_hand_L_cm": 11.452,
+   "corrected_hand_L_middle_cm": 9.814,
+   "corrected_hand_L_shake_cm": 1.827
+  },
+  "half_raw_2": {
+   "alone_all_cm": 7.448,
+   "alone_body_cm": 5.311,
+   "alone_body_middle_cm": 4.999,
+   "alone_body_shake_cm": 0.288,
+   "alone_arms_cm": 8.272,
+   "alone_arms_middle_cm": 7.048,
+   "alone_arms_shake_cm": 0.663,
+   "alone_hand_R_cm": 16.428,
+   "alone_hand_R_middle_cm": 13.876,
+   "alone_hand_R_shake_cm": 2.849,
+   "alone_hand_L_cm": 18.406,
+   "alone_hand_L_middle_cm": 12.108,
+   "alone_hand_L_shake_cm": 2.119,
+   "corrected_all_cm": 5.394,
+   "corrected_body_cm": 3.359,
+   "corrected_body_middle_cm": 3.03,
+   "corrected_body_shake_cm": 0.258,
+   "corrected_arms_cm": 6.235,
+   "corrected_arms_middle_cm": 4.775,
+   "corrected_arms_shake_cm": 0.637,
+   "corrected_hand_R_cm": 14.34,
+   "corrected_hand_R_middle_cm": 11.396,
+   "corrected_hand_R_shake_cm": 2.615,
+   "corrected_hand_L_cm": 15.261,
+   "corrected_hand_L_middle_cm": 8.344,
+   "corrected_hand_L_shake_cm": 1.959
+  },
+  "full_0": {
+   "alone_all_cm": 7.389,
+   "alone_body_cm": 5.001,
+   "alone_body_middle_cm": 4.604,
+   "alone_body_shake_cm": 0.28,
+   "alone_arms_cm": 8.267,
+   "alone_arms_middle_cm": 6.579,
+   "alone_arms_shake_cm": 0.831,
+   "alone_hand_R_cm": 16.872,
+   "alone_hand_R_middle_cm": 13.825,
+   "alone_hand_R_shake_cm": 4.555,
+   "alone_hand_L_cm": 20.306,
+   "alone_hand_L_middle_cm": 13.41,
+   "alone_hand_L_shake_cm": 2.265,
+   "corrected_all_cm": 5.929,
+   "corrected_body_cm": 3.483,
+   "corrected_body_middle_cm": 3.205,
+   "corrected_body_shake_cm": 0.254,
+   "corrected_arms_cm": 7.291,
+   "corrected_arms_middle_cm": 5.491,
+   "corrected_arms_shake_cm": 0.785,
+   "corrected_hand_R_cm": 15.657,
+   "corrected_hand_R_middle_cm": 12.275,
+   "corrected_hand_R_shake_cm": 4.32,
+   "corrected_hand_L_cm": 17.193,
+   "corrected_hand_L_middle_cm": 10.215,
+   "corrected_hand_L_shake_cm": 2.096
+  },
+  "full_1": {
+   "alone_all_cm": 7.959,
+   "alone_body_cm": 5.137,
+   "alone_body_middle_cm": 4.425,
+   "alone_body_shake_cm": 0.259,
+   "alone_arms_cm": 8.763,
+   "alone_arms_middle_cm": 7.531,
+   "alone_arms_shake_cm": 0.834,
+   "alone_hand_R_cm": 29.76,
+   "alone_hand_R_middle_cm": 15.007,
+   "alone_hand_R_shake_cm": 3.847,
+   "alone_hand_L_cm": 14.984,
+   "alone_hand_L_middle_cm": 13.475,
+   "alone_hand_L_shake_cm": 2.13,
+   "corrected_all_cm": 6.16,
+   "corrected_body_cm": 3.27,
+   "corrected_body_middle_cm": 2.951,
+   "corrected_body_shake_cm": 0.237,
+   "corrected_arms_cm": 6.793,
+   "corrected_arms_middle_cm": 5.211,
+   "corrected_arms_shake_cm": 0.811,
+   "corrected_hand_R_cm": 30.015,
+   "corrected_hand_R_middle_cm": 14.38,
+   "corrected_hand_R_shake_cm": 3.869,
+   "corrected_hand_L_cm": 12.821,
+   "corrected_hand_L_middle_cm": 11.153,
+   "corrected_hand_L_shake_cm": 1.917
+  },
+  "full_2": {
+   "alone_all_cm": 7.815,
+   "alone_body_cm": 5.394,
+   "alone_body_middle_cm": 4.871,
+   "alone_body_shake_cm": 0.271,
+   "alone_arms_cm": 8.734,
+   "alone_arms_middle_cm": 7.645,
+   "alone_arms_shake_cm": 0.78,
+   "alone_hand_R_cm": 17.486,
+   "alone_hand_R_middle_cm": 14.632,
+   "alone_hand_R_shake_cm": 4.76,
+   "alone_hand_L_cm": 20.724,
+   "alone_hand_L_middle_cm": 14.489,
+   "alone_hand_L_shake_cm": 2.417,
+   "corrected_all_cm": 5.668,
+   "corrected_body_cm": 3.443,
+   "corrected_body_middle_cm": 3.19,
+   "corrected_body_shake_cm": 0.242,
+   "corrected_arms_cm": 6.462,
+   "corrected_arms_middle_cm": 4.866,
+   "corrected_arms_shake_cm": 0.741,
+   "corrected_hand_R_cm": 16.633,
+   "corrected_hand_R_middle_cm": 13.621,
+   "corrected_hand_R_shake_cm": 4.575,
+   "corrected_hand_L_cm": 15.949,
+   "corrected_hand_L_middle_cm": 8.912,
+   "corrected_hand_L_shake_cm": 2.296
+  },
+  "full_3": {
+   "alone_all_cm": 7.82,
+   "alone_body_cm": 5.343,
+   "alone_body_middle_cm": 4.517,
+   "alone_body_shake_cm": 0.265,
+   "alone_arms_cm": 8.622,
+   "alone_arms_middle_cm": 7.353,
+   "alone_arms_shake_cm": 0.859,
+   "alone_hand_R_cm": 16.816,
+   "alone_hand_R_middle_cm": 13.592,
+   "alone_hand_R_shake_cm": 4.647,
+   "alone_hand_L_cm": 22.398,
+   "alone_hand_L_middle_cm": 15.791,
+   "alone_hand_L_shake_cm": 2.369,
+   "corrected_all_cm": 5.797,
+   "corrected_body_cm": 3.347,
+   "corrected_body_middle_cm": 3.054,
+   "corrected_body_shake_cm": 0.247,
+   "corrected_arms_cm": 6.829,
+   "corrected_arms_middle_cm": 5.421,
+   "corrected_arms_shake_cm": 0.823,
+   "corrected_hand_R_cm": 15.725,
+   "corrected_hand_R_middle_cm": 12.272,
+   "corrected_hand_R_shake_cm": 4.482,
+   "corrected_hand_L_cm": 18.311,
+   "corrected_hand_L_middle_cm": 11.223,
+   "corrected_hand_L_shake_cm": 2.184
+  },
+  "full_4": {
+   "alone_all_cm": 8.254,
+   "alone_body_cm": 5.481,
+   "alone_body_middle_cm": 4.564,
+   "alone_body_shake_cm": 0.263,
+   "alone_arms_cm": 9.216,
+   "alone_arms_middle_cm": 8.033,
+   "alone_arms_shake_cm": 0.821,
+   "alone_hand_R_cm": 25.216,
+   "alone_hand_R_middle_cm": 15.146,
+   "alone_hand_R_shake_cm": 4.405,
+   "alone_hand_L_cm": 18.3,
+   "alone_hand_L_middle_cm": 15.575,
+   "alone_hand_L_shake_cm": 2.471,
+   "corrected_all_cm": 6.09,
+   "corrected_body_cm": 3.409,
+   "corrected_body_middle_cm": 3.107,
+   "corrected_body_shake_cm": 0.251,
+   "corrected_arms_cm": 6.766,
+   "corrected_arms_middle_cm": 5.225,
+   "corrected_arms_shake_cm": 0.772,
+   "corrected_hand_R_cm": 24.909,
+   "corrected_hand_R_middle_cm": 14.196,
+   "corrected_hand_R_shake_cm": 4.393,
+   "corrected_hand_L_cm": 14.775,
+   "corrected_hand_L_middle_cm": 11.802,
+   "corrected_hand_L_shake_cm": 2.272
+  },
+  "full_naf_0": {
+   "alone_all_cm": 7.508,
+   "alone_body_cm": 4.97,
+   "alone_body_middle_cm": 4.584,
+   "alone_body_shake_cm": 0.31,
+   "alone_arms_cm": 8.609,
+   "alone_arms_middle_cm": 6.942,
+   "alone_arms_shake_cm": 0.807,
+   "alone_hand_R_cm": 18.276,
+   "alone_hand_R_middle_cm": 15.646,
+   "alone_hand_R_shake_cm": 4.435,
+   "alone_hand_L_cm": 19.919,
+   "alone_hand_L_middle_cm": 13.038,
+   "alone_hand_L_shake_cm": 2.476,
+   "corrected_all_cm": 5.852,
+   "corrected_body_cm": 3.341,
+   "corrected_body_middle_cm": 3.08,
+   "corrected_body_shake_cm": 0.28,
+   "corrected_arms_cm": 7.152,
+   "corrected_arms_middle_cm": 5.128,
+   "corrected_arms_shake_cm": 0.768,
+   "corrected_hand_R_cm": 16.813,
+   "corrected_hand_R_middle_cm": 13.84,
+   "corrected_hand_R_shake_cm": 4.314,
+   "corrected_hand_L_cm": 16.974,
+   "corrected_hand_L_middle_cm": 10.141,
+   "corrected_hand_L_shake_cm": 2.364
+  },
+  "full_naf_1": {
+   "alone_all_cm": 7.616,
+   "alone_body_cm": 5.04,
+   "alone_body_middle_cm": 4.404,
+   "alone_body_shake_cm": 0.292,
+   "alone_arms_cm": 8.876,
+   "alone_arms_middle_cm": 7.7,
+   "alone_arms_shake_cm": 0.795,
+   "alone_hand_R_cm": 18.688,
+   "alone_hand_R_middle_cm": 16.2,
+   "alone_hand_R_shake_cm": 4.082,
+   "alone_hand_L_cm": 19.485,
+   "alone_hand_L_middle_cm": 12.718,
+   "alone_hand_L_shake_cm": 2.391,
+   "corrected_all_cm": 5.668,
+   "corrected_body_cm": 3.257,
+   "corrected_body_middle_cm": 2.986,
+   "corrected_body_shake_cm": 0.273,
+   "corrected_arms_cm": 6.675,
+   "corrected_arms_middle_cm": 4.956,
+   "corrected_arms_shake_cm": 0.777,
+   "corrected_hand_R_cm": 17.376,
+   "corrected_hand_R_middle_cm": 14.638,
+   "corrected_hand_R_shake_cm": 3.984,
+   "corrected_hand_L_cm": 16.339,
+   "corrected_hand_L_middle_cm": 9.403,
+   "corrected_hand_L_shake_cm": 2.287
+  },
+  "full_naf_2": {
+   "alone_all_cm": 7.984,
+   "alone_body_cm": 5.407,
+   "alone_body_middle_cm": 4.965,
+   "alone_body_shake_cm": 0.292,
+   "alone_arms_cm": 9.047,
+   "alone_arms_middle_cm": 7.82,
+   "alone_arms_shake_cm": 0.777,
+   "alone_hand_R_cm": 19.364,
+   "alone_hand_R_middle_cm": 16.926,
+   "alone_hand_R_shake_cm": 4.652,
+   "alone_hand_L_cm": 20.433,
+   "alone_hand_L_middle_cm": 14.132,
+   "alone_hand_L_shake_cm": 2.662,
+   "corrected_all_cm": 5.752,
+   "corrected_body_cm": 3.35,
+   "corrected_body_middle_cm": 3.099,
+   "corrected_body_shake_cm": 0.268,
+   "corrected_arms_cm": 6.695,
+   "corrected_arms_middle_cm": 4.744,
+   "corrected_arms_shake_cm": 0.757,
+   "corrected_hand_R_cm": 18.239,
+   "corrected_hand_R_middle_cm": 15.529,
+   "corrected_hand_R_shake_cm": 4.453,
+   "corrected_hand_L_cm": 15.913,
+   "corrected_hand_L_middle_cm": 9.049,
+   "corrected_hand_L_shake_cm": 2.582
+  },
+  "full_naf_3": {
+   "alone_all_cm": 7.804,
+   "alone_body_cm": 5.344,
+   "alone_body_middle_cm": 4.649,
+   "alone_body_shake_cm": 0.302,
+   "alone_arms_cm": 8.615,
+   "alone_arms_middle_cm": 7.481,
+   "alone_arms_shake_cm": 0.84,
+   "alone_hand_R_cm": 18.264,
+   "alone_hand_R_middle_cm": 15.514,
+   "alone_hand_R_shake_cm": 4.445,
+   "alone_hand_L_cm": 20.894,
+   "alone_hand_L_middle_cm": 14.112,
+   "alone_hand_L_shake_cm": 2.473,
+   "corrected_all_cm": 5.705,
+   "corrected_body_cm": 3.244,
+   "corrected_body_middle_cm": 3.028,
+   "corrected_body_shake_cm": 0.287,
+   "corrected_arms_cm": 6.716,
+   "corrected_arms_middle_cm": 5.137,
+   "corrected_arms_shake_cm": 0.81,
+   "corrected_hand_R_cm": 16.312,
+   "corrected_hand_R_middle_cm": 13.188,
+   "corrected_hand_R_shake_cm": 4.245,
+   "corrected_hand_L_cm": 17.827,
+   "corrected_hand_L_middle_cm": 10.853,
+   "corrected_hand_L_shake_cm": 2.368
+  },
+  "full_naf_4": {
+   "alone_all_cm": 8.221,
+   "alone_body_cm": 5.569,
+   "alone_body_middle_cm": 4.923,
+   "alone_body_shake_cm": 0.316,
+   "alone_arms_cm": 9.302,
+   "alone_arms_middle_cm": 8.144,
+   "alone_arms_shake_cm": 0.8,
+   "alone_hand_R_cm": 19.74,
+   "alone_hand_R_middle_cm": 17.429,
+   "alone_hand_R_shake_cm": 4.449,
+   "alone_hand_L_cm": 21.26,
+   "alone_hand_L_middle_cm": 15.023,
+   "alone_hand_L_shake_cm": 2.756,
+   "corrected_all_cm": 5.877,
+   "corrected_body_cm": 3.307,
+   "corrected_body_middle_cm": 3.07,
+   "corrected_body_shake_cm": 0.287,
+   "corrected_arms_cm": 6.828,
+   "corrected_arms_middle_cm": 5.083,
+   "corrected_arms_shake_cm": 0.763,
+   "corrected_hand_R_cm": 18.03,
+   "corrected_hand_R_middle_cm": 15.338,
+   "corrected_hand_R_shake_cm": 4.307,
+   "corrected_hand_L_cm": 18.055,
+   "corrected_hand_L_middle_cm": 11.439,
+   "corrected_hand_L_shake_cm": 2.52
+  },
+  "full_raw_0": {
+   "alone_all_cm": 7.169,
+   "alone_body_cm": 5.189,
+   "alone_body_middle_cm": 4.814,
+   "alone_body_shake_cm": 0.257,
+   "alone_arms_cm": 7.736,
+   "alone_arms_middle_cm": 6.487,
+   "alone_arms_shake_cm": 0.716,
+   "alone_hand_R_cm": 15.05,
+   "alone_hand_R_middle_cm": 12.231,
+   "alone_hand_R_shake_cm": 3.013,
+   "alone_hand_L_cm": 18.531,
+   "alone_hand_L_middle_cm": 11.558,
+   "alone_hand_L_shake_cm": 2.123,
+   "corrected_all_cm": 5.688,
+   "corrected_body_cm": 3.512,
+   "corrected_body_middle_cm": 3.195,
+   "corrected_body_shake_cm": 0.236,
+   "corrected_arms_cm": 6.623,
+   "corrected_arms_middle_cm": 5.366,
+   "corrected_arms_shake_cm": 0.662,
+   "corrected_hand_R_cm": 14.504,
+   "corrected_hand_R_middle_cm": 11.327,
+   "corrected_hand_R_shake_cm": 2.851,
+   "corrected_hand_L_cm": 16.735,
+   "corrected_hand_L_middle_cm": 9.678,
+   "corrected_hand_L_shake_cm": 2.055
+  },
+  "full_raw_1": {
+   "alone_all_cm": 7.73,
+   "alone_body_cm": 5.27,
+   "alone_body_middle_cm": 4.719,
+   "alone_body_shake_cm": 0.265,
+   "alone_arms_cm": 8.362,
+   "alone_arms_middle_cm": 7.276,
+   "alone_arms_shake_cm": 0.703,
+   "alone_hand_R_cm": 28.078,
+   "alone_hand_R_middle_cm": 13.024,
+   "alone_hand_R_shake_cm": 2.931,
+   "alone_hand_L_cm": 12.968,
+   "alone_hand_L_middle_cm": 11.353,
+   "alone_hand_L_shake_cm": 2.029,
+   "corrected_all_cm": 6.0,
+   "corrected_body_cm": 3.424,
+   "corrected_body_middle_cm": 3.144,
+   "corrected_body_shake_cm": 0.251,
+   "corrected_arms_cm": 6.391,
+   "corrected_arms_middle_cm": 5.071,
+   "corrected_arms_shake_cm": 0.663,
+   "corrected_hand_R_cm": 28.61,
+   "corrected_hand_R_middle_cm": 12.824,
+   "corrected_hand_R_shake_cm": 2.877,
+   "corrected_hand_L_cm": 11.494,
+   "corrected_hand_L_middle_cm": 9.805,
+   "corrected_hand_L_shake_cm": 1.921
+  },
+  "full_raw_2": {
+   "alone_all_cm": 7.462,
+   "alone_body_cm": 5.437,
+   "alone_body_middle_cm": 5.0,
+   "alone_body_shake_cm": 0.253,
+   "alone_arms_cm": 8.189,
+   "alone_arms_middle_cm": 7.032,
+   "alone_arms_shake_cm": 0.707,
+   "alone_hand_R_cm": 15.696,
+   "alone_hand_R_middle_cm": 13.046,
+   "alone_hand_R_shake_cm": 3.086,
+   "alone_hand_L_cm": 18.318,
+   "alone_hand_L_middle_cm": 11.786,
+   "alone_hand_L_shake_cm": 2.146,
+   "corrected_all_cm": 5.316,
+   "corrected_body_cm": 3.359,
+   "corrected_body_middle_cm": 2.969,
+   "corrected_body_shake_cm": 0.229,
+   "corrected_arms_cm": 6.147,
+   "corrected_arms_middle_cm": 4.88,
+   "corrected_arms_shake_cm": 0.68,
+   "corrected_hand_R_cm": 13.333,
+   "corrected_hand_R_middle_cm": 10.087,
+   "corrected_hand_R_shake_cm": 2.892,
+   "corrected_hand_L_cm": 15.2,
+   "corrected_hand_L_middle_cm": 8.059,
+   "corrected_hand_L_shake_cm": 1.979
+  },
+  "full_raw_3": {
+   "alone_all_cm": 7.361,
+   "alone_body_cm": 5.427,
+   "alone_body_middle_cm": 4.803,
+   "alone_body_shake_cm": 0.262,
+   "alone_arms_cm": 7.83,
+   "alone_arms_middle_cm": 6.707,
+   "alone_arms_shake_cm": 0.715,
+   "alone_hand_R_cm": 13.956,
+   "alone_hand_R_middle_cm": 10.919,
+   "alone_hand_R_shake_cm": 2.771,
+   "alone_hand_L_cm": 19.777,
+   "alone_hand_L_middle_cm": 13.17,
+   "alone_hand_L_shake_cm": 2.131,
+   "corrected_all_cm": 5.254,
+   "corrected_body_cm": 3.187,
+   "corrected_body_middle_cm": 2.874,
+   "corrected_body_shake_cm": 0.244,
+   "corrected_arms_cm": 6.004,
+   "corrected_arms_middle_cm": 4.822,
+   "corrected_arms_shake_cm": 0.657,
+   "corrected_hand_R_cm": 12.688,
+   "corrected_hand_R_middle_cm": 9.193,
+   "corrected_hand_R_shake_cm": 2.569,
+   "corrected_hand_L_cm": 17.145,
+   "corrected_hand_L_middle_cm": 10.069,
+   "corrected_hand_L_shake_cm": 2.024
+  },
+  "full_raw_4": {
+   "alone_all_cm": 7.788,
+   "alone_body_cm": 5.559,
+   "alone_body_middle_cm": 4.777,
+   "alone_body_shake_cm": 0.27,
+   "alone_arms_cm": 8.75,
+   "alone_arms_middle_cm": 7.646,
+   "alone_arms_shake_cm": 0.741,
+   "alone_hand_R_cm": 16.268,
+   "alone_hand_R_middle_cm": 13.605,
+   "alone_hand_R_shake_cm": 2.734,
+   "alone_hand_L_cm": 19.552,
+   "alone_hand_L_middle_cm": 13.301,
+   "alone_hand_L_shake_cm": 2.228,
+   "corrected_all_cm": 5.59,
+   "corrected_body_cm": 3.307,
+   "corrected_body_middle_cm": 2.968,
+   "corrected_body_shake_cm": 0.247,
+   "corrected_arms_cm": 6.494,
+   "corrected_arms_middle_cm": 5.259,
+   "corrected_arms_shake_cm": 0.693,
+   "corrected_hand_R_cm": 14.843,
+   "corrected_hand_R_middle_cm": 11.887,
+   "corrected_hand_R_shake_cm": 2.521,
+   "corrected_hand_L_cm": 17.497,
+   "corrected_hand_L_middle_cm": 10.91,
+   "corrected_hand_L_shake_cm": 2.027
+  },
+  "full_rawm_0": {
+   "alone_all_cm": 7.091,
+   "alone_body_cm": 5.074,
+   "alone_body_middle_cm": 4.715,
+   "alone_body_shake_cm": 0.261,
+   "alone_arms_cm": 7.663,
+   "alone_arms_middle_cm": 6.432,
+   "alone_arms_shake_cm": 0.723,
+   "alone_hand_R_cm": 15.527,
+   "alone_hand_R_middle_cm": 12.709,
+   "alone_hand_R_shake_cm": 3.113,
+   "alone_hand_L_cm": 18.354,
+   "alone_hand_L_middle_cm": 11.314,
+   "alone_hand_L_shake_cm": 2.196,
+   "corrected_all_cm": 5.871,
+   "corrected_body_cm": 3.609,
+   "corrected_body_middle_cm": 3.289,
+   "corrected_body_shake_cm": 0.245,
+   "corrected_arms_cm": 6.849,
+   "corrected_arms_middle_cm": 5.608,
+   "corrected_arms_shake_cm": 0.663,
+   "corrected_hand_R_cm": 15.097,
+   "corrected_hand_R_middle_cm": 11.961,
+   "corrected_hand_R_shake_cm": 2.98,
+   "corrected_hand_L_cm": 17.267,
+   "corrected_hand_L_middle_cm": 10.26,
+   "corrected_hand_L_shake_cm": 2.175
+  },
+  "full_rawm_1": {
+   "alone_all_cm": 7.695,
+   "alone_body_cm": 5.225,
+   "alone_body_middle_cm": 4.648,
+   "alone_body_shake_cm": 0.269,
+   "alone_arms_cm": 8.281,
+   "alone_arms_middle_cm": 7.225,
+   "alone_arms_shake_cm": 0.712,
+   "alone_hand_R_cm": 28.598,
+   "alone_hand_R_middle_cm": 13.096,
+   "alone_hand_R_shake_cm": 2.929,
+   "alone_hand_L_cm": 12.747,
+   "alone_hand_L_middle_cm": 11.088,
+   "alone_hand_L_shake_cm": 2.069,
+   "corrected_all_cm": 6.23,
+   "corrected_body_cm": 3.624,
+   "corrected_body_middle_cm": 3.366,
+   "corrected_body_shake_cm": 0.258,
+   "corrected_arms_cm": 6.607,
+   "corrected_arms_middle_cm": 5.309,
+   "corrected_arms_shake_cm": 0.673,
+   "corrected_hand_R_cm": 29.23,
+   "corrected_hand_R_middle_cm": 13.255,
+   "corrected_hand_R_shake_cm": 2.882,
+   "corrected_hand_L_cm": 11.767,
+   "corrected_hand_L_middle_cm": 10.131,
+   "corrected_hand_L_shake_cm": 1.939
+  },
+  "full_rawm_2": {
+   "alone_all_cm": 7.406,
+   "alone_body_cm": 5.414,
+   "alone_body_middle_cm": 4.95,
+   "alone_body_shake_cm": 0.259,
+   "alone_arms_cm": 8.106,
+   "alone_arms_middle_cm": 6.981,
+   "alone_arms_shake_cm": 0.718,
+   "alone_hand_R_cm": 15.845,
+   "alone_hand_R_middle_cm": 13.205,
+   "alone_hand_R_shake_cm": 3.102,
+   "alone_hand_L_cm": 17.853,
+   "alone_hand_L_middle_cm": 11.239,
+   "alone_hand_L_shake_cm": 2.188,
+   "corrected_all_cm": 5.428,
+   "corrected_body_cm": 3.507,
+   "corrected_body_middle_cm": 3.156,
+   "corrected_body_shake_cm": 0.241,
+   "corrected_arms_cm": 6.208,
+   "corrected_arms_middle_cm": 5.017,
+   "corrected_arms_shake_cm": 0.68,
+   "corrected_hand_R_cm": 13.174,
+   "corrected_hand_R_middle_cm": 9.878,
+   "corrected_hand_R_shake_cm": 2.919,
+   "corrected_hand_L_cm": 15.397,
+   "corrected_hand_L_middle_cm": 8.268,
+   "corrected_hand_L_shake_cm": 2.033
+  }
+ },
+ "real": {
+  "tango": {
+   "clip": {
+    "rtmw_score": 0.6662,
+    "rtmw_sure": 0.8844,
+    "mediapipe_found": 0.8469,
+    "shake_pixels": 3.884,
+    "score_by_hand": [
+     [
+      0.539,
+      0.697
+     ],
+     [
+      0.821,
+      0.609
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.8,
+      0.9
+     ],
+     [
+      0.862,
+      0.825
+     ]
+    ]
+   },
+   "clip_naf": {
+    "rtmw_score": 0.6752,
+    "rtmw_sure": 0.9219,
+    "mediapipe_found": 0.8875,
+    "shake_pixels": 3.314,
+    "score_by_hand": [
+     [
+      0.573,
+      0.684
+     ],
+     [
+      0.824,
+      0.619
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.825,
+      0.912
+     ],
+     [
+      0.938,
+      0.875
+     ]
+    ]
+   },
+   "clip_raw": {
+    "rtmw_score": 0.6633,
+    "rtmw_sure": 0.8812,
+    "mediapipe_found": 0.8156,
+    "shake_pixels": 4.062,
+    "score_by_hand": [
+     [
+      0.54,
+      0.688
+     ],
+     [
+      0.818,
+      0.607
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.738,
+      0.85
+     ],
+     [
+      0.85,
+      0.825
+     ]
+    ]
+   },
+   "clip_rawm": {
+    "rtmw_score": 0.665,
+    "rtmw_sure": 0.8812,
+    "mediapipe_found": 0.8531,
+    "shake_pixels": 3.871,
+    "score_by_hand": [
+     [
+      0.537,
+      0.695
+     ],
+     [
+      0.82,
+      0.608
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.775,
+      0.925
+     ],
+     [
+      0.875,
+      0.838
+     ]
+    ]
+   }
+  },
+  "gym": {
+   "clip": {
+    "rtmw_score": 0.7726,
+    "rtmw_sure": 0.9062,
+    "mediapipe_found": 0.5938,
+    "shake_pixels": 13.545,
+    "score_by_hand": [
+     [
+      0.719,
+      0.826
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.375,
+      0.812
+     ]
+    ]
+   },
+   "clip_naf": {
+    "rtmw_score": 0.8084,
+    "rtmw_sure": 1.0,
+    "mediapipe_found": 0.4375,
+    "shake_pixels": 12.168,
+    "score_by_hand": [
+     [
+      0.766,
+      0.85
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.219,
+      0.656
+     ]
+    ]
+   },
+   "clip_raw": {
+    "rtmw_score": 0.7788,
+    "rtmw_sure": 0.8906,
+    "mediapipe_found": 0.5938,
+    "shake_pixels": 14.336,
+    "score_by_hand": [
+     [
+      0.727,
+      0.83
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.312,
+      0.875
+     ]
+    ]
+   },
+   "clip_rawm": {
+    "rtmw_score": 0.778,
+    "rtmw_sure": 0.8906,
+    "mediapipe_found": 0.5938,
+    "shake_pixels": 14.555,
+    "score_by_hand": [
+     [
+      0.726,
+      0.83
+     ]
+    ],
+    "found_by_hand": [
+     [
+      0.312,
+      0.875
+     ]
+    ]
+   }
+  }
+ },
+ "sam_3d_body": {
+  "throw": {
+   "sharp": {
+    "sure": [
+     0.913,
+     0.783
+    ],
+    "shake_pixels": 6.3,
+    "picture": [
+     3.35,
+     3.68
+    ],
+    "picture_fast": [
+     3.45,
+     3.27
+    ],
+    "pose": [
+     3.21,
+     3.34
+    ],
+    "pose_fast": [
+     3.33,
+     3.57
+    ],
+    "shape": [
+     0.69,
+     0.86
+    ],
+    "shape_fast": [
+     0.72,
+     0.8
+    ],
+    "arm": [
+     9.37,
+     7.82
+    ],
+    "arm_fast": [
+     10.09,
+     9.94
+    ],
+    "body": 7.87,
+    "body_fast": 8.52
+   },
+   "full": {
+    "sure": [
+     0.587,
+     0.587
+    ],
+    "shake_pixels": 8.85,
+    "picture": [
+     4.33,
+     5.07
+    ],
+    "picture_fast": [
+     4.24,
+     5.28
+    ],
+    "pose": [
+     4.5,
+     4.3
+    ],
+    "pose_fast": [
+     4.62,
+     5.31
+    ],
+    "shape": [
+     0.78,
+     0.85
+    ],
+    "shape_fast": [
+     0.8,
+     0.8
+    ],
+    "arm": [
+     9.91,
+     9.05
+    ],
+    "arm_fast": [
+     11.08,
+     12.58
+    ],
+    "body": 8.21,
+    "body_fast": 8.74
+   },
+   "full_rawm": {
+    "sure": [
+     0.739,
+     0.522
+    ],
+    "shake_pixels": 11.02,
+    "picture": [
+     4.55,
+     4.89
+    ],
+    "picture_fast": [
+     5.0,
+     4.81
+    ],
+    "pose": [
+     4.76,
+     4.87
+    ],
+    "pose_fast": [
+     5.09,
+     5.93
+    ],
+    "shape": [
+     0.81,
+     0.84
+    ],
+    "shape_fast": [
+     0.87,
+     0.83
+    ],
+    "arm": [
+     10.64,
+     8.2
+    ],
+    "arm_fast": [
+     13.41,
+     9.98
+    ],
+    "body": 8.21,
+    "body_fast": 8.84
+   },
+   "full_raw": {
+    "sure": [
+     0.761,
+     0.522
+    ],
+    "shake_pixels": 8.94,
+    "picture": [
+     4.71,
+     4.66
+    ],
+    "picture_fast": [
+     4.92,
+     4.6
+    ],
+    "pose": [
+     4.95,
+     4.78
+    ],
+    "pose_fast": [
+     5.21,
+     5.88
+    ],
+    "shape": [
+     0.84,
+     0.84
+    ],
+    "shape_fast": [
+     0.91,
+     0.85
+    ],
+    "arm": [
+     10.85,
+     7.96
+    ],
+    "arm_fast": [
+     13.24,
+     9.66
+    ],
+    "body": 7.86,
+    "body_fast": 8.54
+   },
+   "full_naf": {
+    "sure": [
+     0.565,
+     0.304
+    ],
+    "shake_pixels": 8.57,
+    "picture": [
+     4.76,
+     4.9
+    ],
+    "picture_fast": [
+     3.99,
+     5.32
+    ],
+    "pose": [
+     4.75,
+     4.22
+    ],
+    "pose_fast": [
+     4.39,
+     5.28
+    ],
+    "shape": [
+     0.83,
+     0.78
+    ],
+    "shape_fast": [
+     0.84,
+     0.77
+    ],
+    "arm": [
+     10.83,
+     8.73
+    ],
+    "arm_fast": [
+     12.87,
+     13.28
+    ],
+    "body": 6.95,
+    "body_fast": 7.49
+   },
+   "half": {
+    "sure": [
+     0.739,
+     0.609
+    ],
+    "shake_pixels": 9.22,
+    "picture": [
+     4.14,
+     4.64
+    ],
+    "picture_fast": [
+     4.23,
+     4.69
+    ],
+    "pose": [
+     4.2,
+     4.12
+    ],
+    "pose_fast": [
+     4.64,
+     4.91
+    ],
+    "shape": [
+     0.77,
+     0.86
+    ],
+    "shape_fast": [
+     0.79,
+     0.79
+    ],
+    "arm": [
+     9.67,
+     8.22
+    ],
+    "arm_fast": [
+     11.16,
+     10.35
+    ],
+    "body": 8.18,
+    "body_fast": 8.68
+   },
+   "half_rawm": {
+    "sure": [
+     0.783,
+     0.522
+    ],
+    "shake_pixels": 9.68,
+    "picture": [
+     3.96,
+     4.23
+    ],
+    "picture_fast": [
+     3.49,
+     4.1
+    ],
+    "pose": [
+     4.15,
+     4.31
+    ],
+    "pose_fast": [
+     4.4,
+     4.87
+    ],
+    "shape": [
+     0.78,
+     0.84
+    ],
+    "shape_fast": [
+     0.76,
+     0.81
+    ],
+    "arm": [
+     10.01,
+     7.62
+    ],
+    "arm_fast": [
+     11.92,
+     8.93
+    ],
+    "body": 8.23,
+    "body_fast": 8.87
+   },
+   "half_raw": {
+    "sure": [
+     0.804,
+     0.457
+    ],
+    "shake_pixels": 7.68,
+    "picture": [
+     4.24,
+     4.01
+    ],
+    "picture_fast": [
+     3.28,
+     4.03
+    ],
+    "pose": [
+     4.43,
+     4.14
+    ],
+    "pose_fast": [
+     4.09,
+     4.8
+    ],
+    "shape": [
+     0.79,
+     0.8
+    ],
+    "shape_fast": [
+     0.76,
+     0.8
+    ],
+    "arm": [
+     10.39,
+     7.3
+    ],
+    "arm_fast": [
+     12.01,
+     8.51
+    ],
+    "body": 7.88,
+    "body_fast": 8.56
+   },
+   "sharp_raw": {
+    "sure": [
+     0.891,
+     0.587
+    ],
+    "shake_pixels": 7.29,
+    "picture": [
+     3.95,
+     3.79
+    ],
+    "picture_fast": [
+     3.42,
+     3.57
+    ],
+    "pose": [
+     3.94,
+     3.61
+    ],
+    "pose_fast": [
+     3.3,
+     4.09
+    ],
+    "shape": [
+     0.75,
+     0.81
+    ],
+    "shape_fast": [
+     0.75,
+     0.8
+    ],
+    "arm": [
+     9.91,
+     7.48
+    ],
+    "arm_fast": [
+     11.01,
+     9.36
+    ],
+    "body": 7.73,
+    "body_fast": 8.33
+   }
+  },
+  "gym": {
+   "clip": {
+    "sure": [
+     1.0,
+     1.0
+    ],
+    "shake_pixels": 7.92
+   },
+   "clip_raw": {
+    "sure": [
+     1.0,
+     1.0
+    ],
+    "shake_pixels": 8.98
+   },
+   "clip_rawm": {
+    "sure": [
+     1.0,
+     1.0
+    ],
+    "shake_pixels": 8.09
+   },
+   "clip_naf": {
+    "sure": [
+     0.969,
+     1.0
+    ],
+    "shake_pixels": 11.77
+   }
+  }
+ },
+ "hand_trackers_throw": {
+  "note": "RTMW: mean and median over the frames of the error of both hands, cm. MediaPipe: share of the hands found within 4 cm.",
+  "rtmw_mean_cm": {
+   "sharp": 1.96,
+   "sharp_raw": 2.12,
+   "sharp_rawm": 2.02,
+   "half": 2.67,
+   "half_naf": 2.97,
+   "half_raw": 2.19,
+   "half_rawm": 2.18,
+   "full": 5.76,
+   "full_naf": 7.05,
+   "full_raw": 2.55,
+   "full_rawm": 2.47
+  },
+  "rtmw_median_cm": {
+   "sharp": 1.66,
+   "sharp_raw": 1.9,
+   "sharp_rawm": 1.8,
+   "half": 2.2,
+   "half_naf": 2.22,
+   "half_raw": 2.18,
+   "half_rawm": 2.15,
+   "full": 2.34,
+   "full_naf": 2.52,
+   "full_raw": 2.28,
+   "full_rawm": 2.15
+  },
+  "mediapipe_right": {
+   "sharp": 0.67,
+   "sharp_raw": 0.62,
+   "sharp_rawm": 0.65,
+   "half": 0.4,
+   "half_naf": 0.47,
+   "half_raw": 0.53,
+   "half_rawm": 0.5,
+   "full": 0.29,
+   "full_naf": 0.36,
+   "full_raw": 0.48,
+   "full_rawm": 0.47
+  }
+ },
+ "scenes_with_body": {
+  "sharp_0": {
+   "hand_R_middle_cm": 4.806,
+   "hand_L_middle_cm": 31.821
+  },
+  "full_0": {
+   "hand_R_middle_cm": 7.951,
+   "hand_L_middle_cm": 44.458
+  },
+  "full_1": {
+   "hand_R_middle_cm": 9.869,
+   "hand_L_middle_cm": 59.799
+  },
+  "full_rawm_0": {
+   "hand_R_middle_cm": 9.211,
+   "hand_L_middle_cm": 45.981
+  },
+  "full_rawm_1": {
+   "hand_R_middle_cm": 10.791,
+   "hand_L_middle_cm": 61.224
+  }
+ }
+}
