@@ -188,6 +188,9 @@ orientation, place and size.
   brought to where the hand starts if the rest of the motion takes it elsewhere. If the forearm of the splat ends as a blade,
   less than half as thick as it should be, the new hand comes with some of the forearm, and starts where the old one is thick
   enough. A hand that the video does not show turns with its forearm, and does not bend much more than usual at the wrist.
+  From the elbow to the wrist, the forearm is one straight piece in every frame, whatever part of it is from the splat and
+  whatever came with the hand: the hand stays where it is, the elbow bends for the forearm to end at its wrist, the forearm
+  only twists, and only the wrist bends.
 - **Closed hands.** SAM 3D Body looks closely at a hand only if it takes 64 pixels in the picture or more, and a few checks
   agree. Otherwise it only guesses: half open, whatever the video shows. So give it large pictures (enlarge them, the numbers
   below are with 3840 pixels wide ones), and tell in the file which hands it looked at: `sure` (T, J) booleans, by bone

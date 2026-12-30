@@ -80,9 +80,9 @@ RATHER, FADE, LONGER = 0.05, 5.0, 1.15
 # Of the lengths of the upper arm and the forearm: how near to the shoulder the elbow lets
 # the hand get, and how far
 LEAST, STRAIGHT = 0.35, 0.99
-# Of the length of a forearm: how far from the seam of a new hand its sides are looked at;
-# the share of an arm from which all of it goes to its hand; the fewest points that tell
-SEAM, FOLLOWS, FEWEST = 0.25, 0.35, 60
+# Of the length of a forearm: how much of it bends with the wrist; the share of an arm from
+# which all of it goes to its new hand; the fewest points that tell
+BENDING, FOLLOWS, FEWEST = 0.12, 0.35, 60
 GRIP = 1.0  # weight of the move of a hand, against how badly it holds the object
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
@@ -643,12 +643,16 @@ def forearm_turn(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
 
 
 def welded(frames: list[Gaussians], arms: list[Arm]) -> list[Gaussians]:
-    """The same frames, each forearm brought to where the new hand of its arm starts.
+    """The same frames, the forearm of each new hand made one straight piece from the elbow to
+    the wrist.
 
-    A new hand goes with the arm of the body, and what the asset has of the arm almost: it
-    also goes with nodes, and with the video. The hand stays where it is.
+    A new hand comes with the end of a forearm. It goes with the arm of the body, and what the
+    asset has of the arm almost: it also goes with nodes, and with the video. But bones do not
+    fold between the elbow and the wrist. So the hand stays where it is, the elbow bends for
+    the forearm to end at its wrist, and all of the forearm, old and new, is as at rest: it
+    only twists, more and more towards the wrist, which alone bends.
     """
-    frames, worst = list(frames), []
+    frames, off = list(frames), []
     for arm in arms:
         if (
             arm.new is None
@@ -658,69 +662,178 @@ def welded(frames: list[Gaussians], arms: list[Arm]) -> list[Gaussians]:
         ):
             continue
         solid = (frames[0].opacities > SOLID).cpu().numpy()[arm.index]
-        index = torch.from_numpy(arm.index)
         every = np.stack(
             [x.positions.double().cpu().numpy()[arm.index] for x in frames]
         )
-        # Where both meet, in the size that the arm has now.
-        rest = arm.fingers.rest
-        size = [np.linalg.norm(x[arm.new] - x[arm.new].mean(axis=0)) for x in every]
-        rest = rest * (
-            np.median(size) / np.linalg.norm(rest[arm.new] - rest[arm.new].mean(axis=0))
-        )
-        cuff, end = np.flatnonzero(arm.new), np.flatnonzero(~arm.new & solid)
-        if len(end) < FEWEST:
+        bone = _forearm_of(arm, every, solid)
+        if bone is None:
             continue
-        # Both sides of the seam, and its middle.
-        away = cKDTree(rest[end]).query(rest[cuff])[0]
-        seam = rest[cuff[np.argsort(away)[:FEWEST]]].mean(axis=0)
-        length = np.linalg.norm(
-            rest[arm.new].mean(axis=0) - rest[arm.share > 0].mean(axis=0)
-        )
-        cuff, end = (
-            x[np.linalg.norm(rest[x] - seam, axis=1) < SEAM * length]
-            for x in (cuff, end)
-        )
-        if min(len(cuff), len(end)) < FEWEST:
-            continue
-        old = np.where(arm.new, 0, np.clip(arm.share / FOLLOWS, 0, 1))
-        for t, now in enumerate(every):
-            here, there = (
-                turn @ seam + move
-                for turn, move in (
-                    _rigid(rest[x], now[x], np.ones(len(x))) for x in (end, cuff)
-                )
-            )
-            worst.append(np.linalg.norm(there - here) / length)
-            goals, turns = _brought(now, arm, here, there)
-            goals = now + old[:, None] * (goals - now)
-            turns = Rotation.from_rotvec(old[:, None] * turns).as_matrix()
-            frames[t] = _placed_at(frames[t], index, goals, turns)
-    if worst:
+        index = torch.from_numpy(arm.index)
+        old = np.where(arm.new, 1, np.clip(arm.share / FOLLOWS, 0, 1))
+        moves = np.flatnonzero(~bone.hand & (old > 0))
+        placed = [_straight(now, arm, bone) for now in every]
+        # The same way around in all frames.
+        twists = np.unwrap([x.twist for x in placed])
+        twists -= 2 * np.pi * np.round(np.median(twists) / (2 * np.pi))
+        # Next to each, on the same side of the seam, to tell how it turns.
+        near = np.empty((len(old), AROUND // 2), int)
+        for own in (np.flatnonzero(arm.new), np.flatnonzero(~arm.new)):
+            tree = cKDTree(bone.rest[own])
+            near[own] = own[tree.query(bone.rest[own], k=AROUND // 2)[1]]
+        for t, (now, one, twist) in enumerate(zip(every, placed, twists, strict=True)):
+            goals = now + old[:, None] * (one.at(bone, twist) - now)
+            goals[bone.hand] = now[bone.hand]
+            turns = _local(now, goals, near[moves])
+            frames[t] = _placed_at(frames[t], index[moves], goals[moves], turns)
+            off.append(one.off)
+    if off:
         logger.info(
-            "Forearms brought to their new hands: by "
-            f"{100 * np.mean(worst):.0f}% of the length of the forearm on average, "
-            f"{100 * np.max(worst):.0f}% at most"
+            "Forearms made straight up to the wrist of their new hands: they were "
+            f"{np.degrees(np.mean(off)):.0f} degrees off on average, "
+            f"{np.degrees(np.max(off)):.0f} at most"
         )
     return frames
 
 
+@dataclass
+class _Forearm:
+    """The forearm of an arm at rest, in the size that it has in the scene.
+
+    Attributes:
+        rest: (N, 3) the Gaussians of the arm.
+        hand, old: (N,) booleans: those of the hand, which stay; and those that tell where the
+            forearm of the asset is.
+        elbow, wrist: (3,) and (3,) where it starts and ends.
+        axis: (3,) from the one to the other.
+        bends: (N,) how much they go with the hand where the wrist bends, from 0 to 1.
+        twists: (N,) how much they twist with it, from 0 at the elbow to 1 at the wrist.
+    """
+
+    rest: np.ndarray
+    hand: np.ndarray
+    old: np.ndarray
+    elbow: np.ndarray
+    wrist: np.ndarray
+    axis: np.ndarray
+    bends: np.ndarray
+    twists: np.ndarray
+
+
+def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | None:
+    """The forearm of an arm with a new hand; None if too little of the asset tells it.
+
+    Args:
+        every: (T, N, 3) the Gaussians of the arm.
+        solid: (N,) booleans: which show where it is.
+    """
+    fingers, lower = arm.fingers, arm.lower
+    hand = fingers.whole >= 1
+    own = arm.new & hand
+    old = ~arm.new & solid & (arm.share > FOLLOWS) & ~hand
+    # Not what the elbow folds, but if the new hand comes with most of the forearm.
+    straight = old & (lower > 0.9)
+    old = straight if straight.sum() >= FEWEST else old & (lower > 0.5)
+    ring = ~arm.new & (lower > 0.2) & (lower < 0.8) & (arm.share > 0.5)
+    if min(own.sum(), old.sum(), ring.sum()) < FEWEST:
+        logger.info("Too little of the forearm of a new hand is known: left as it is")
+        return None
+    # The size of the arm now.
+    size = [np.linalg.norm(x[own] - x[own].mean(axis=0)) for x in every]
+    rest = fingers.rest
+    grown = np.median(size) / np.linalg.norm(rest[own] - rest[own].mean(axis=0))
+    rest, wrist = rest * grown, fingers.wrist * grown
+    axis = wrist - rest[old].mean(axis=0)
+    axis /= np.linalg.norm(axis)
+    length = float((wrist - rest[ring].mean(axis=0)) @ axis)
+    elbow = wrist - length * axis
+    down = (rest - elbow) @ axis / length
+    bends = np.clip(1 - (1 - down) / BENDING, 0, 1)
+    bends = np.where(hand, 1, bends * bends * (3 - 2 * bends))
+    twists = np.where(hand, 1, down.clip(0, 1))
+    return _Forearm(rest, hand, old, elbow, wrist, axis, bends, twists)
+
+
+@dataclass
+class _Straight:
+    """Where the forearm of an arm goes in a frame.
+
+    Attributes:
+        goals: (N, 3) the arm, its elbow bent for the forearm to end at the wrist.
+        lower: (N,) how much each goes with the forearm.
+        wrist, turn: (3,) and (3, 3) where the forearm ends, and how it turns from rest.
+        bend, twist: (3,) and a number: how the hand turns from it, at rest: the rotation
+            vector across it, and the angle about it, which comes first.
+        off: The angle between what it was and what the new hand had of it.
+    """
+
+    goals: np.ndarray
+    lower: np.ndarray
+    wrist: np.ndarray
+    turn: np.ndarray
+    bend: np.ndarray
+    twist: float
+    off: float
+
+    def at(self, bone: _Forearm, twist: float) -> np.ndarray:
+        """(N, 3) the arm, its forearm twisted by an angle at the wrist."""
+        points = bone.rest - bone.wrist
+        about = Rotation.from_rotvec(np.outer(twist * bone.twists, bone.axis))
+        across = Rotation.from_rotvec(np.outer(bone.bends, self.bend))
+        points = self.wrist + across.apply(about.apply(points)) @ self.turn.T
+        return self.goals + self.lower[:, None] * (points - self.goals)
+
+
+def _straight(now: np.ndarray, arm: Arm, bone: _Forearm) -> _Straight:
+    """How to make the forearm of an arm straight in a frame, from its (N, 3) Gaussians."""
+
+    def turned(own: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return _rigid(bone.rest[own], now[own], np.ones(own.sum()))
+
+    turn, move = turned(bone.old)
+    palm, there = turned(arm.fingers.palm)
+    there = palm @ bone.wrist + there
+    goals = _brought(now, arm, turn @ bone.wrist + move, there)
+    # Where the elbow is then, as the forearm tells: what is around it folds.
+    first, start = _rigid(bone.rest[bone.old], goals[bone.old], np.ones(bone.old.sum()))
+    way = there - first @ bone.elbow - start
+    cuff = arm.new & ~bone.hand
+    off = 0.0
+    if cuff.sum() >= FEWEST:
+        other = turned(cuff)[0] @ bone.axis
+        off = float(np.arccos(np.clip((turn @ bone.axis) @ other, -1, 1)))
+    turn = towards(first @ bone.axis, way) @ first
+    # The hand from the forearm: a twist about it, then what the wrist bends.
+    change = Rotation.from_matrix(turn.T @ palm)
+    x, y, z, w = change.as_quat()
+    twist = 2 * np.arctan2(np.dot([x, y, z], bone.axis), w)
+    bend = change * Rotation.from_rotvec(twist * bone.axis).inv()
+    lower = np.where(arm.new, 1, arm.lower)
+    return _Straight(goals, lower, there, turn, bend.as_rotvec(), float(twist), off)
+
+
+def _local(before: np.ndarray, after: np.ndarray, near: np.ndarray) -> np.ndarray:
+    """(N, 3, 3) how points turn, from (N, K) those next to each."""
+    a, b = before[near], after[near]
+    a, b = a - a.mean(axis=1, keepdims=True), b - b.mean(axis=1, keepdims=True)
+    u, _, vt = np.linalg.svd(np.einsum("nki,nkj->nij", b, a))
+    u[:, :, 2] *= np.linalg.det(u @ vt)[:, None]
+    return u @ vt
+
+
 def _brought(
     now: np.ndarray, arm: Arm, here: np.ndarray, there: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     """(N, 3) an arm whose end goes from here to there, turned about the shoulder and bent at
-    the elbow, and (N, 3) how it turns, as rotation vectors."""
+    the elbow."""
     upper = now[arm.lower < 0.5]
     far = np.argsort(np.linalg.norm(upper - here, axis=1))[-FEWEST:]
     shoulder = upper[far].mean(axis=0)
     turn = towards(here - shoulder, there - shoulder)
     goals = shoulder + (now - shoulder) @ turn.T
     end = shoulder + turn @ (here - shoulder)
-    goals, end, (upper, lower) = _folded(goals, arm, shoulder, end, there)
+    goals, end, _ = _folded(goals, arm, shoulder, end, there)
     # What an arm of this length does not reach: along all of it.
-    goals += np.outer(_down(goals, shoulder, end), there - end)
-    ways = [Rotation.from_matrix(x @ turn).as_rotvec() for x in (upper, lower)]
-    return goals, (1 - arm.lower)[:, None] * ways[0] + arm.lower[:, None] * ways[1]
+    return goals + np.outer(_down(goals, shoulder, end), there - end)
 
 
 def _down(points: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
