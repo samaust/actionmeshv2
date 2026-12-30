@@ -358,8 +358,12 @@ def _joined(
     centers = posed.positions.double().cpu().numpy()[kept]
     far = (centers - start) @ along
     beside = np.linalg.norm(centers - start - far[:, None] * along, axis=1)
-    last = (far > -JOINED * unit) & (far < 0.2 * JOINED * unit)
-    last &= beside < THICK * unit
+    # As near to the end as there are enough on all sides: an arm gets thinner towards it.
+    for reach in (LAST[1], JOINED):
+        last = (far > -reach * unit) & (far < 0.2 * JOINED * unit)
+        last &= beside < THICK * unit
+        if last.sum() >= SIDES * TOLD:
+            break
     if last.sum() < TOLD:
         return change, colors
     away = (places - start) @ along
@@ -368,6 +372,10 @@ def _joined(
     near = np.flatnonzero(share > 0)
     across = places[near] - start - away[near, None] * along
     around = centers[last] - start - far[last, None] * along
+    # From the middle of each: the forearm of the body is not always along one line.
+    rim = away[near] < LAST[1] * unit
+    middle, there = _middle(across[rim], along), _middle(around, along)
+    across, around = across - middle, around - there
     wide = np.linalg.norm(across, axis=1)
     # On the same side of the arm.
     sides = around / np.maximum(np.linalg.norm(around, axis=1, keepdims=True), 1e-9)
@@ -375,7 +383,7 @@ def _joined(
     thick = np.quantile(np.linalg.norm(around, axis=1)[index], 0.7, axis=1)
     ratio = np.clip(thick / np.maximum(wide, 1e-9), THIN, 1 / THIN)
     # Most of it is not at the edge: as thick as the end only there.
-    change[near] = (share[near] * (ratio - 1))[:, None] * across
+    change[near] = share[near, None] * ((ratio - 1)[:, None] * across + there - middle)
     tints = posed.colors[:, 0].double().cpu().numpy()[kept][last] * SH_C0 + 0.5
     tint = np.median(tints[index], axis=1).clip(0, 1)
     # Not that of a sleeve, which is less red than skin.
@@ -390,6 +398,17 @@ def _joined(
     mixed = share[near] * (red[0] > red[1] - SLEEVE)
     colors[near] += mixed[:, None] * (tint - colors[near])
     return change, colors
+
+
+def _middle(points: np.ndarray, along: np.ndarray) -> np.ndarray:
+    """(3,) the middle of (N, 3) points around it, however many are on each side."""
+    a = np.linalg.svd(along[None])[2][1:]  # (2, 3) across the arm
+    middle = points.mean(axis=0)
+    for _ in range(STEPS):
+        side = np.arctan2(*((points - middle) @ a.T).T) / (2 * np.pi) * SIDES
+        side = np.floor(side).astype(int) % SIDES
+        middle = np.mean([points[side == k].mean(axis=0) for k in set(side)], axis=0)
+    return middle
 
 
 def _slots(old: np.ndarray, places: np.ndarray) -> np.ndarray:

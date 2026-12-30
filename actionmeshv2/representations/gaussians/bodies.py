@@ -81,8 +81,9 @@ RATHER, FADE, LONGER = 0.05, 5.0, 1.15
 # the hand get, and how far
 LEAST, STRAIGHT = 0.35, 0.99
 # Of the length of a forearm: how much of it bends with the wrist; the share of an arm from
-# which all of it goes to its new hand; the fewest points that tell
-BENDING, FOLLOWS, FEWEST = 0.12, 0.35, 60
+# which all of it goes to its new hand; the fewest points that tell; and up to how far from
+# the seam the skin of the new part goes with that of the old one, where the elbow folds it
+BENDING, FOLLOWS, FEWEST, SEAM = 0.12, 0.35, 60, 0.25
 GRIP = 1.0  # weight of the move of a hand, against how badly it holds the object
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
@@ -650,7 +651,8 @@ def welded(frames: list[Gaussians], arms: list[Arm]) -> list[Gaussians]:
     asset has of the arm almost: it also goes with nodes, and with the video. But bones do not
     fold between the elbow and the wrist. So the hand stays where it is, the elbow bends for
     the forearm to end at its wrist, and all of the forearm, old and new, is as at rest: it
-    only twists, more and more towards the wrist, which alone bends.
+    only twists, more and more towards the wrist, which alone bends. If the seam is so near to
+    the elbow that this folds the skin there, that of the new part goes with it.
     """
     frames, off = list(frames), []
     for arm in arms:
@@ -707,6 +709,9 @@ class _Forearm:
         axis: (3,) from the one to the other.
         bends: (N,) how much they go with the hand where the wrist bends, from 0 to 1.
         twists: (N,) how much they twist with it, from 0 at the elbow to 1 at the wrist.
+        new: (M,) which came with the hand, and are not of it.
+        beside, share: (M, K) and (M,) the old ones that are the next to each of these, and
+            how much it goes with their skin, from 1 at the seam to 0.
     """
 
     rest: np.ndarray
@@ -717,6 +722,9 @@ class _Forearm:
     axis: np.ndarray
     bends: np.ndarray
     twists: np.ndarray
+    new: np.ndarray
+    beside: np.ndarray
+    share: np.ndarray
 
 
 def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | None:
@@ -750,7 +758,14 @@ def _forearm_of(arm: Arm, every: np.ndarray, solid: np.ndarray) -> _Forearm | No
     bends = np.clip(1 - (1 - down) / BENDING, 0, 1)
     bends = np.where(hand, 1, bends * bends * (3 - 2 * bends))
     twists = np.where(hand, 1, down.clip(0, 1))
-    return _Forearm(rest, hand, old, elbow, wrist, axis, bends, twists)
+    new = np.flatnonzero(arm.new & ~hand)
+    skin = np.flatnonzero(~arm.new & solid & (arm.share > FOLLOWS))
+    away, beside = cKDTree(rest[skin]).query(rest[new], k=AROUND // 2)
+    share = np.clip(1 - away[:, 0] / (SEAM * length), 0, 1)
+    share *= share * (3 - 2 * share)
+    return _Forearm(
+        rest, hand, old, elbow, wrist, axis, bends, twists, new, skin[beside], share
+    )
 
 
 @dataclass
@@ -780,7 +795,10 @@ class _Straight:
         about = Rotation.from_rotvec(np.outer(twist * bone.twists, bone.axis))
         across = Rotation.from_rotvec(np.outer(bone.bends, self.bend))
         points = self.wrist + across.apply(about.apply(points)) @ self.turn.T
-        return self.goals + self.lower[:, None] * (points - self.goals)
+        # How far the elbow takes the skin from there.
+        folds = (1 - self.lower)[:, None] * (self.goals - points)
+        folds[bone.new] = bone.share[:, None] * folds[bone.beside].mean(axis=1)
+        return points + folds
 
 
 def _straight(now: np.ndarray, arm: Arm, bone: _Forearm) -> _Straight:
