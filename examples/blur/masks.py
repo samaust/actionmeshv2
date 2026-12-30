@@ -1,6 +1,7 @@
-"""Masks of the subjects in each video, by SAM 2, from their masks in the first frame.
+"""Masks of the subjects in each video, by SAM 2, from their masks in the first frame, or
+boxes around them there.
 
-    python examples/blur/masks.py VIDEOS MASKS --first person=FILE.png ball=FILE.png NAME...
+    python examples/blur/masks.py VIDEOS MASKS NAME... --first person=FILE.png ball=X0,Y0,X1,Y1
 """
 
 import argparse
@@ -25,7 +26,11 @@ def main() -> None:
     model = Sam2VideoModel.from_pretrained(where).to("cuda", torch.bfloat16)
     processor = Sam2VideoProcessor.from_pretrained(where)
     given = []
+    boxes = not next(iter(first.values())).endswith(".png")
     for path in first.values():
+        if boxes:
+            given.append([float(x) for x in path.split(",")])
+            continue
         mask = cv2.imread(path, cv2.IMREAD_UNCHANGED)
         given.append((mask[..., -1] if mask.ndim == 3 else mask) > 127)
     for name in args.names:
@@ -38,7 +43,7 @@ def main() -> None:
             inference_session=session,
             frame_idx=0,
             obj_ids=list(range(len(given))),
-            input_masks=given,
+            **({"input_boxes": [given]} if boxes else {"input_masks": given}),
         )
         with torch.inference_mode():
             model(inference_session=session, frame_idx=0)
