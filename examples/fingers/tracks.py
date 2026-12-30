@@ -5,7 +5,9 @@
 
 The animation has to keep its Gaussians from frame to frame: video_to_4d.py with
 ``--representation gaussians --skin``. The camera is the one whose render matches the first
-frame, and stays there. Writes tracks.npz and renders, like ``--export_tracks`` of Lift4D
+frame, and stays there. The match can stop at a camera that is a little off: look at the
+overlap that is printed, and give the best one to the other animations of the same asset with
+``--camera output/other/tracks``. Writes tracks.npz and renders, like ``--export_tracks`` of Lift4D
 (samaust/Lift4D), for ``compare.py``.
 """
 
@@ -20,7 +22,7 @@ from PIL import Image
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 from actionmeshv2.representations.gaussians.gaussians import load_ply
-from actionmeshv2.representations.gaussians.matching import match_camera, render
+from actionmeshv2.representations.gaussians.matching import Camera, match_camera, render
 from actionmeshv2.video import load_frames
 
 
@@ -31,6 +33,7 @@ def main() -> None:
     parser.add_argument("--gaussians", required=True, help="Folder of frame_###.ply")
     parser.add_argument("--frames", required=True, help="Folder of the RGBA frames")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--camera", help="Output of another run, to take its camera")
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
 
@@ -38,8 +41,12 @@ def main() -> None:
     first = load_ply(paths[0]).to(args.device)
     frame = load_frames(args.frames, max_frames=1)[0]
     width, height = frame.size
-    camera, overlap = match_camera(first, frame)
-    print(f"Camera of the first frame: outlines overlap by {overlap:.1%}")
+    if args.camera:
+        other = np.load(os.path.join(args.camera, "tracks.npz"))
+        camera, overlap = Camera(other["viewmat"], other["intrinsics"]), other["overlap"]
+    else:
+        camera, overlap = match_camera(first, frame)
+        print(f"Camera of the first frame: outlines overlap by {overlap:.1%}")
 
     os.makedirs(args.output, exist_ok=True)
     side = max(width, height)
@@ -65,6 +72,8 @@ def main() -> None:
         focal=camera.intrinsics[0, 0],
         width=width,
         height=height,
+        viewmat=camera.viewmat,
+        intrinsics=camera.intrinsics,
         overlap=overlap,
     )
 
