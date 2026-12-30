@@ -451,28 +451,31 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 |---|---|---|---|
 | Two men on a beach, a handshake then a fist bump, the camera moves by 1.2 m ([12169440](https://www.pexels.com/video/12169440/)) | 0.2, 0.2 cm (1.1, 0.4) | 90% (90%) | 32-51, 69-78 (33-51, 70-78) |
 | Two women, three high-fives, seen from the thighs up ([5535726](https://www.pexels.com/video/5535726/)) | 0.3, 0.2, 0.2 cm (0.4, 0.3, 0.1) | 91% (91%) | 10-58, 69-82, 91-95 (12-57, 70-86, 91-95) |
-| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 0.6 at most (0.2, 0.9) | 87% (87%) | 0-79 (0-79) |
+| Tango, one pair of hands held all along ([8281172](https://www.pexels.com/video/8281172/)) | 0.2 cm, 0.9 at most (0.2, 0.9) | 87% (87%) | 0-79 (0-79) |
 
 - On frames that are left out when they are painted, the new hands share 71% of the outline of the hands of the video (62%
   for those of the splats), and their colors are 20 of 255 off (26).
 - How much a hand shakes, as the second difference of its middle over the frames in a picture 1280 pixels wide: 0.9 and 1.0
   pixels for the hands that meet on the beach (2.6 and 2.9 without the smoothing), 0.3 and 0.5 for the free ones (1.9 and
-  1.4), 0.9 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
+  1.4), 1.0 for the hand that holds hers in the tango (4.8). In the high-five, mostly 1 to 4 between the claps, where the camera
   alone shook by 6; the claps themselves stay sudden.
 - Where a contact is found a few frames too early or too late, the hands are still up to 6 cm apart there.
 - The fingers close as in the video: flat hands in the handshake, fists in the fist bump, his hand around hers in the
   tango, with the thumb up. Before the model of the body looked closely at the hands, they stayed half open. Her fingers
   stay straight behind his hand, and in the high-five a fingertip still goes through the other hand in some frames.
-- The tango was joined a second time, from the same animation, once a hidden hand went into the grip of the other one.
 - In the splat of the second woman, the raised arm has no back: her new hand is fixed to what there is of it, and the seam
   shows at the wrist.
 - The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, which
   is not all found.
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
-- In the tango, her hand is inside his all along: the splat has none, she gets a new one. His other hand, on her back, is
-  not drawn: his splat has no forearm to fix it to. His back stays a little orange, from the wall.
+- In the tango, her hand is inside his all along: the splat has none, she gets a new one. Each splat has one arm that the
+  other person hides, 22 and 24 cm off at its end: both are replaced. His hand then lies on her back, as in the video, and
+  hers, which the video never shows, on the back of his arm (0.1 to 0.2 cm from the other person). At the start his
+  hand is hidden where the video shows its fingertips, and at the end some of its fingers go into her back. The sleeve
+  of his new arm frays where it turns the most, and her hidden hand moves too fast when its place changes. His back stays
+  a little orange, from the wall.
 
-A clip of 80 to 96 frames takes about 15 minutes for the two people, after the masks, ViPE and SAM 3D Body.
+A clip of 80 to 96 frames takes 15 to 20 minutes for the two people, after the masks, ViPE and SAM 3D Body.
 
 ### Python
 
