@@ -97,7 +97,8 @@ class RawMoment:
 
     Its two parts are never on the GPU together: the pictures of a video are all encoded, then
     all restored, then all decoded. This is what a card of 24 GB needs, and changes nothing in
-    the result. The part that waits is in the memory of the computer (some 20 GB).
+    the result: 17 GiB at most. The part that waits is in the memory of the computer (about
+    16 GB).
 
     Args:
         folder: Clone of its repository, with ``weights/`` and ``pretrained_models/`` as its

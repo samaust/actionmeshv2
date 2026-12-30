@@ -32,7 +32,13 @@ PYTHONPATH=. python inference/deblur_video.py --input video.mp4 --masks masks/ch
   --rawmoment ../rawmoment --output frames_sharp
 ```
 
-It takes 13 to 19 s per frame on an A40, and 30 GB of its memory.
+It takes 17 GiB of GPU memory at most, so a card of 24 GB is enough: on an RTX 4090, 8 s for each square of 1024 pixels (often
+one per frame), and some 40 s more for each video. The two parts of the model take turns on the GPU, once each way for the whole video;
+the one that waits is in the memory of the computer (about 16 GB). The result is the same, pixel for pixel, as when both stay there
+(checked with squares of 512 pixels: with 1024, that does not fit on this card). With `--size 512`, it takes 15 GiB and 2 s
+for each square, but was further from the truth on the frames tried.
+
+The tests below were made before this, on an A40: 13 to 19 s per frame, and 30 GB.
 
 ## The test
 
