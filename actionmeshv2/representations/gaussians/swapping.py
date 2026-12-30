@@ -26,6 +26,9 @@ SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 # skin may be from it; and how thick it is at most, with a sleeve
 RING, LONGEST, ASTRAY = (0.005, 0.045), 0.16, 0.12
 LOST, THICK, SIDES = 0.02, 0.06, 12
+# Of the thickness of the arm of the body: that of an asset at the end at least, for a hand to
+# go there; if it is less, that where it may start instead
+THINNEST = 0.5, 0.6
 # An arm may be open where no picture showed it: how many sides it has at least, if nothing
 # else is around it, up to this many times its thickness
 OPEN, ALONE = 7, 1.4
@@ -55,6 +58,7 @@ class _End:
         shift: (3,) how to move the body for its arm to be that of the asset there, across
             it, in the frame that shows the pose of the asset.
         forearm: (V,) booleans: what tells how this shift turns.
+        early: How far before the last of the arm this is, as what comes next is too thin.
     """
 
     old: np.ndarray
@@ -64,6 +68,7 @@ class _End:
     carried: np.ndarray
     shift: np.ndarray
     forearm: np.ndarray
+    early: float
 
 
 def swap_hands(
@@ -112,7 +117,9 @@ def swap_hands(
         new[index] = True
         size = ROUND * np.sqrt(one.area(skin[asset_frame]) / one.count)
         kept = np.setdiff1d(np.flatnonzero(solid), end.old)
-        change, colors = _joined(posed, kept, places, one.colors[end.points], end, unit)
+        change, colors = _joined(
+            posed, kept, places, one.colors[end.points], end, unit, not one.frames
+        )
         sets.append(
             (one, index, end.points[order], change[order], colors[order], size, turns)
         )
@@ -149,8 +156,8 @@ def _end_of(
     solid: np.ndarray,
     unit: float,
 ) -> _End | None:
-    """The end of the arm of the asset: at the wrist, or before if the rest is missing. None
-    if it does not have this arm."""
+    """The end of the arm of the asset: at the wrist, or before if the rest is missing, or is
+    much too thin. None if it does not have this arm."""
     whole = one.hand.weights.sum(axis=1)
     joints = _joints(rest, one.hand)
     own = np.zeros(len(rest), bool)
@@ -166,17 +173,31 @@ def _end_of(
     away = cKDTree(rest[own]).query(points)[0]
     others = cKDTree(rest[~own]).query(points)[0]
     points = points[(away < ASTRAY * unit) & (away < others + 0.02 * unit)]
+    ends = []
     for cut in np.arange(0, LONGEST, 0.02) * unit:
         ring = forearm & (before > cut + RING[0] * unit)
         ring &= before < cut + RING[1] * unit
-        found = None
-        if ring.sum() > 10:
-            found = _tube(rest[ring], along, points, centers[solid], unit)
-        if found is not None:
+        if ring.sum() <= 10:
+            continue
+        found = _tube(rest[ring], along, points, centers[solid], unit)
+        if found is None:
+            continue
+        ends.append(
+            (cut, found, _thickness(rest[ring], found, along, centers[solid], unit))
+        )
+        # What nothing shows may end as a blade: not something that a hand goes on.
+        if ends[-1][2] > (THINNEST[0] if len(ends) == 1 else THINNEST[1]):
             break
-    else:
+    if not ends:
         return None
-    shift = found
+    cut, shift, thick = (
+        ends[-1] if ends[-1][2] > THINNEST[1] else max(ends, key=lambda x: x[2])
+    )
+    if len(ends) > 1:
+        logger.info(
+            f"A forearm of the asset ends {100 * ends[0][2]:.0f}% as thick as that of the "
+            f"body: the new hand starts {100 * (cut - ends[0][0]) / unit:.0f} cm before"
+        )
     fit = _fit(rest, faces, one.hand, centers[solid], unit)
     place = joints[0] - cut * along + shift
     past = np.maximum(whole, own * np.clip(1 - (before - cut) / (0.01 * unit), 0, 1))
@@ -203,8 +224,34 @@ def _end_of(
     there = np.einsum("nc,nc->n", one.parts, before[one.corners]) < cut
     there[: one.count] = True
     return _End(
-        np.flatnonzero(old), np.flatnonzero(there), place, along, past, shift, forearm
+        np.flatnonzero(old),
+        np.flatnonzero(there),
+        place,
+        along,
+        past,
+        shift,
+        forearm,
+        cut - ends[0][0],
     )
+
+
+def _thickness(
+    ring: np.ndarray,
+    shift: np.ndarray,
+    along: np.ndarray,
+    every: np.ndarray,
+    unit: float,
+) -> float:
+    """How thick the arm of an asset is, for that of the body to be 1 (see ``_tube``)."""
+    middle = ring.mean(axis=0)
+    sizes = []
+    for points, place in ((ring, middle), (every, middle + shift)):
+        off = points - place
+        far = off @ along
+        off = np.linalg.norm(off - far[:, None] * along, axis=1)
+        off = off[(abs(far) < (RING[1] - RING[0]) / 2 * unit) & (off < THICK * unit)]
+        sizes.append(np.median(off) if len(off) else 0)
+    return float(sizes[1] / max(sizes[0], 1e-9))
 
 
 def _tube(
@@ -263,6 +310,7 @@ def _joined(
     colors: np.ndarray,
     end: _End,
     unit: float,
+    unseen: bool,
 ) -> tuple[np.ndarray, np.ndarray]:
     """(N, 3) how to move the points of a new hand for its start to be as thick as the end of
     the arm of the asset, and (N, 3) their colors, those of this end next to it.
@@ -271,6 +319,7 @@ def _joined(
         kept: Which Gaussians of the asset show where the rest of it is.
         places, colors: (N, 3) and (N, 3) the points.
         end: Where they start.
+        unseen: Whether no picture shows this hand: all of it takes the tone of the arm.
     """
     change, colors = np.zeros_like(places), colors.copy()
     along, start = end.along, end.place
@@ -282,7 +331,7 @@ def _joined(
     if last.sum() < TOLD:
         return change, colors
     away = (places - start) @ along
-    share = np.clip(1 - away / (JOINED * unit), 0, 1)
+    share = np.clip(1 - away / (JOINED * unit + end.early), 0, 1)
     share = share * share * (3 - 2 * share)
     near = np.flatnonzero(share > 0)
     across = places[near] - start - away[near, None] * along
@@ -301,6 +350,11 @@ def _joined(
     red = [
         np.log(x[:, 0] + 0.02) - np.log(x[:, 1] + 0.02) for x in (tint, colors[near])
     ]
+    if unseen and np.median(red[0] - red[1]) > -SLEEVE:
+        tone = np.median(tint, axis=0) / np.maximum(
+            np.median(colors[near], axis=0), 0.02
+        )
+        colors = (colors * tone.clip(0.5, 2)).clip(0, 1)
     mixed = share[near] * (red[0] > red[1] - SLEEVE)
     colors[near] += mixed[:, None] * (tint - colors[near])
     return change, colors

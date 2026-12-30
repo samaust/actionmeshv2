@@ -28,6 +28,7 @@ from actionmeshv2.representations.gaussians.bodies import (
     follow_arms,
     posed_surely,
     reach,
+    welded,
 )
 from actionmeshv2.representations.gaussians.cameras import (
     CameraMotion,
@@ -416,6 +417,8 @@ def _animated(
                 device,
             )
         )
+    if arms:
+        animation.frames = welded(animation.frames, arms)
     if tilt is not None:
         # Last: to follow the pictures sets some of the depths right.
         (

@@ -25,6 +25,8 @@ from actionmeshv2.representations.gaussians.bodies import (
     Arm,
     bend_all,
     BodyMotion,
+    forearm_turn,
+    welded,
 )
 from actionmeshv2.representations.gaussians.cameras import Cameras
 from actionmeshv2.representations.gaussians.clasps import HandMotion, lay_on, press
@@ -88,6 +90,8 @@ AROUND_IT = np.radians(24)  # how much more it bends at each joint around a hidd
 # Share of a hand that a picture shows at least, to tell what it touches; and how close to it
 # in a picture, in sizes of the hand, something hides it
 SHOWN, CLOSE = 0.15, 0.1
+# How much more than usual a hand bends at the wrist where no picture shows it
+BENDS = np.radians(35)
 REACHES = 0.2  # share of these where a finger reaches the other hand, to close on it
 # Frames of the shortest change of how a hand is moved to touch; weight of the other frames
 LINGER, APART = 7.0, 0.02
@@ -242,6 +246,7 @@ def join_hands(
     """The Gaussians of two people of the same scene, the arms turned where their hands
     touch, or lie on the other, and when they do."""
     height, count = _height(first), len(first.frames)
+    first, second = _calm(first), _calm(second)
     people = [first, second]
     contacts = []
     moves = [np.full((len(p.arms), count, 3), np.nan) for p in people]
@@ -290,6 +295,10 @@ def join_hands(
                 moves[k][arm, run] = _lying(person, other, arm, run, ways, height)
     for k in range(2):
         people[k] = _with_hands(people[k], moves[k], told, joined[k])
+        people[k] = replace(
+            people[k],
+            frames=welded(people[k].frames, people[k].arms),
+        )
     contacts.sort(key=lambda contact: contact.frames)
     for contact in contacts:
         names = ["the body" if arm is None else f"hand {arm}" for arm in contact.arms]
@@ -519,11 +528,16 @@ def _with_hands(
         if kept is not None:
             total[kept[k]] = 0
         turns = np.zeros_like(total)
+        along = np.zeros(len(frames))
+        if arm.fingers is not None and (spins is None or not spins[k].any()):
+            along = _out_of_sight(person, k)
         if spins is not None:
             values = np.stack([spins[k, known[x]] for x in (before, after)])
             turns = slowly((parts[..., None] * values).sum(axis=0), LINGER, trust)
         for t in np.flatnonzero(total.any(axis=1)):
-            frames[t] = _swung(frames[t], _points(frames[t]), arm, total[t], turns[t])
+            frames[t] = _swung(
+                frames[t], _points(frames[t]), arm, total[t], turns[t], along[t]
+            )
         told += list(np.linalg.norm(total[known], axis=1))
     return replace(person, frames=frames)
 
@@ -817,6 +831,12 @@ def _lying(
         return moves
     solid = _solid_ones(other.frames[0])
     points = [_points(person.frames[t])[limb.index] for t in run]
+    # It turns with the forearm, about as much as if it went to where it first seems to.
+    along = _out_of_sight(person, arm)[run]
+    points = [
+        _turned_hand(now, limb, move, share) if share else now
+        for now, move, share in zip(points, moves, along, strict=True)
+    ]
     ways = palm_way(
         *(np.stack(x) for x in zip(*(pose(p, limb.fingers) for p in points)))
     )
@@ -837,6 +857,74 @@ def _lying(
     return lie_on(
         skins, outs, ways, surfaces, np.stack(sight), shown, drawn, height / 1.7
     )
+
+
+def _calm(person: Person) -> Person:
+    """Someone whose hands, where no picture shows them, do not bend much more at the wrist
+    than they do most of the time: there, a model of the body only guesses."""
+    frames = list(person.frames)
+    for k, arm in enumerate(person.arms):
+        if arm.fingers is None or not arm.hand.any():
+            continue
+        along = _out_of_sight(person, k)
+        whole = arm.fingers.whole
+        hand = whole > 0.9
+        joint = arm.fingers.wrist
+        rest = arm.fingers.rest
+        away = np.linalg.norm(rest - joint, axis=1)
+        old = np.flatnonzero((whole < 0.02) & (arm.share > 0.5))
+        end = old[np.argsort(away[old])[: hand.sum() // 4]]
+        if len(end) < 50 or not along.any():
+            continue
+        every = [_points(frame)[arm.index] for frame in frames]
+        fore = [_turned(rest[end], x[end]) for x in every]
+        bends = np.stack(
+            [
+                a.T @ _turned(rest[hand], x[hand])
+                for a, x in zip(fore, every, strict=True)
+            ]
+        )
+        bends = Rotation.from_matrix(bends)
+        usual = bends.mean()
+        for _ in range(5):  # their median
+            far = (usual.inv() * bends).magnitude()
+            usual = bends.mean(weights=1 / np.maximum(far, 0.05))
+        off = (usual.inv() * bends).as_rotvec()
+        far = np.linalg.norm(off, axis=1)
+        kept = np.minimum(1, BENDS / np.maximum(far, 1e-6))
+        kept = gaussian_filter1d(1 - along * (1 - kept), 2, mode="nearest")
+        calm = usual * Rotation.from_rotvec(kept[:, None] * off)
+        for t in np.flatnonzero(kept < 0.99):
+            spin = fore[t] @ (calm[t] * bends[t].inv()).as_matrix() @ fore[t].T
+            spin = Rotation.from_matrix(spin).as_rotvec()
+            frames[t] = _swung(frames[t], _points(frames[t]), arm, np.zeros(3), spin)
+    return replace(person, frames=frames)
+
+
+def _turned(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """(3, 3) the turn that takes (N, 3) points to others, about."""
+    a, b = before - before.mean(axis=0), after - after.mean(axis=0)
+    u, _, vt = np.linalg.svd(b.T @ a)
+    u[:, 2] *= np.linalg.det(u @ vt)
+    return u @ vt
+
+
+def _out_of_sight(person: Person, arm: int) -> np.ndarray:
+    """(T,) from 0, where the picture shows how a hand is turned, to 1, where it does not:
+    the hand then goes with the forearm."""
+    shown = median_filter(_shares_shown(person, arm), 5, mode="nearest")
+    return 1 - np.clip(gaussian_filter1d(shown, 3, mode="nearest") / SHOWN, 0, 1)
+
+
+def _turned_hand(
+    now: np.ndarray, arm: Arm, move: np.ndarray, along: float
+) -> np.ndarray:
+    """(N, 3) the Gaussians of an arm, its hand turned as the forearm would for it to move,
+    or a part of it."""
+    joint = wrist(now, arm.fingers)
+    turn = Rotation.from_matrix(forearm_turn(now, arm, move)).as_rotvec()
+    turned = joint + (now - joint) @ Rotation.from_rotvec(along * turn).as_matrix().T
+    return now + arm.fingers.whole[:, None] * (turned - now)
 
 
 def _body_of(other: Person, height: float) -> np.ndarray:

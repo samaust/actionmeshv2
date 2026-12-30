@@ -184,6 +184,10 @@ orientation, place and size.
   arm that goes elsewhere. If the end of the forearm is 6.5 cm or more from that of the body, and the picture does not show
   it, the other arm takes its place, as in a mirror, with its colors. Nothing tells whether both sleeves are the same, and
   some of the old arm may stay deep in the armpit.
+- **Arm and hand are one.** The arm of a new hand goes with that of the body as the hand does, up to the shoulder, and is
+  brought to where the hand starts if the rest of the motion takes it elsewhere. If the forearm of the splat ends as a blade,
+  less than half as thick as it should be, the new hand comes with some of the forearm, and starts where the old one is thick
+  enough. A hand that the video does not show turns with its forearm, and does not bend much more than usual at the wrist.
 - **Closed hands.** SAM 3D Body looks closely at a hand only if it takes 64 pixels in the picture or more, and a few checks
   agree. Otherwise it only guesses: half open, whatever the video shows. So give it large pictures (enlarge them, the numbers
   below are with 3840 pixels wide ones), and tell in the file which hands it looked at: `sure` (T, J) booleans, by bone
@@ -468,6 +472,7 @@ the new hands, then with those of the splats (`--keep_hands`), for a person of 1
 - The beach was run with `--camera_tilt 7`, which the horizon tells. The second man walks nearer before the handshake, which
   is not all found.
 - The upper arm of the second woman frays where she stretches it, away from its pose in the frame of the splat.
+- The tango below was run before arm and hand were one: her held hand is up to 10 cm off her forearm there.
 - In the tango, her hand is inside his all along: the splat has none, she gets a new one. Each splat has one arm that the
   other person hides, 22 and 24 cm off at its end: both are replaced. His hand then lies on her back, as in the video, and
   hers, which the video never shows, on the back of his arm (0.1 to 0.2 cm from the other person). At the start his

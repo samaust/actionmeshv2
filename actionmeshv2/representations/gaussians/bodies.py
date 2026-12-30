@@ -80,6 +80,9 @@ RATHER, FADE, LONGER = 0.05, 5.0, 1.15
 # Of the lengths of the upper arm and the forearm: how near to the shoulder the elbow lets
 # the hand get, and how far
 LEAST, STRAIGHT = 0.35, 0.99
+# Of the length of a forearm: how far from the seam of a new hand its sides are looked at;
+# the share of an arm from which all of it goes to its hand; the fewest points that tell
+SEAM, FOLLOWS, FEWEST = 0.25, 0.35, 60
 GRIP = 1.0  # weight of the move of a hand, against how badly it holds the object
 SOLID = 0.5  # opacity of the Gaussians that show where the asset is
 
@@ -124,6 +127,7 @@ class Arm:
         hidden: Whether its hand is a new one that no picture shows.
         bare: (T,) the masks of its hand, where its color tells it.
         lower: (N,) how much they go with the forearm, from 0 to 1, if the elbow is known.
+        new: (N,) booleans: which are those of a new hand.
     """
 
     index: np.ndarray
@@ -134,6 +138,7 @@ class Arm:
     hidden: bool = False
     bare: list[np.ndarray | None] | None = None
     lower: np.ndarray | None = None
+    new: np.ndarray | None = None
 
 
 def load_body(path: str, frames: np.ndarray) -> BodyMotion:
@@ -214,7 +219,7 @@ def follow_arms(
     hands: list[Hand] = []
     made = np.zeros(0, bool)  # the Gaussians of new hands
     fresh: list[Hand] = []
-    hidden: list[np.ndarray] = []  # arms whose hand the asset does not have
+    hidden: list[np.ndarray] = []  # arms whose hand the asset does not have, or is new
     if body.bones is not None and body.parents is not None:
         hands = find_hands(body.bones, body.parents, body.arms, links)
         skin, wrong, _ = steady_hands(skin, hands, asset_frame)
@@ -248,12 +253,13 @@ def follow_arms(
         bases = [hand.bones[0] for hand in fresh]
         hands = [hand for hand in hands if hand.bones[0] not in bases]
         skin, hands = lay_hands(skin, body.faces, hands, solid, asset_frame)
-        hands += fresh
+        # A new hand goes with the arm of the body: all of the arm that it is on does too.
         hidden = [
             limb
             for limb in limbs
             if not any(hand.weights[limb].any() for hand in hands)
         ]
+        hands += fresh
     turns = _turns(skin, asset_frame, links)
 
     ties = _Ties(skin[asset_frame], body.arms, positions[asset_frame])
@@ -310,6 +316,7 @@ def follow_arms(
     unseen = [one.hand for one in painted or [] if not one.frames]
     arms = _arms(skin[asset_frame], body, links, ties, hands, centers)
     for arm, limb in zip(arms, limbs, strict=True):
+        arm.new = made[arm.index]
         own = [hand for hand in fresh if hand.weights[limb].any()]
         arm.hidden = any(hand is other for hand in own for other in unseen)
         for one in painted or []:
@@ -625,22 +632,124 @@ def _reached(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
     return there - hand
 
 
+def forearm_turn(now: np.ndarray, arm: Arm, move: np.ndarray) -> np.ndarray:
+    """(3, 3) how the forearm of an arm turns for its hand to move (see ``_swung``)."""
+    shoulder, hand, turn, longer = _stretched(now, arm, move)
+    if arm.lower is None:
+        return turn
+    goals = _longer(now, shoulder, hand, turn, longer)
+    there = shoulder + longer * turn @ (hand - shoulder)
+    return _folded(goals, arm, shoulder, there, hand + move)[2][1] @ turn
+
+
+def welded(frames: list[Gaussians], arms: list[Arm]) -> list[Gaussians]:
+    """The same frames, each forearm brought to where the new hand of its arm starts.
+
+    A new hand goes with the arm of the body, and what the asset has of the arm almost: it
+    also goes with nodes, and with the video. The hand stays where it is.
+    """
+    frames, worst = list(frames), []
+    for arm in arms:
+        if (
+            arm.new is None
+            or arm.new.sum() < FEWEST
+            or arm.lower is None
+            or arm.fingers is None
+        ):
+            continue
+        solid = (frames[0].opacities > SOLID).cpu().numpy()[arm.index]
+        index = torch.from_numpy(arm.index)
+        every = np.stack(
+            [x.positions.double().cpu().numpy()[arm.index] for x in frames]
+        )
+        # Where both meet, in the size that the arm has now.
+        rest = arm.fingers.rest
+        size = [np.linalg.norm(x[arm.new] - x[arm.new].mean(axis=0)) for x in every]
+        rest = rest * (
+            np.median(size) / np.linalg.norm(rest[arm.new] - rest[arm.new].mean(axis=0))
+        )
+        cuff, end = np.flatnonzero(arm.new), np.flatnonzero(~arm.new & solid)
+        if len(end) < FEWEST:
+            continue
+        # Both sides of the seam, and its middle.
+        away = cKDTree(rest[end]).query(rest[cuff])[0]
+        seam = rest[cuff[np.argsort(away)[:FEWEST]]].mean(axis=0)
+        length = np.linalg.norm(
+            rest[arm.new].mean(axis=0) - rest[arm.share > 0].mean(axis=0)
+        )
+        cuff, end = (
+            x[np.linalg.norm(rest[x] - seam, axis=1) < SEAM * length]
+            for x in (cuff, end)
+        )
+        if min(len(cuff), len(end)) < FEWEST:
+            continue
+        old = np.where(arm.new, 0, np.clip(arm.share / FOLLOWS, 0, 1))
+        for t, now in enumerate(every):
+            here, there = (
+                turn @ seam + move
+                for turn, move in (
+                    _rigid(rest[x], now[x], np.ones(len(x))) for x in (end, cuff)
+                )
+            )
+            worst.append(np.linalg.norm(there - here) / length)
+            goals, turns = _brought(now, arm, here, there)
+            goals = now + old[:, None] * (goals - now)
+            turns = Rotation.from_rotvec(old[:, None] * turns).as_matrix()
+            frames[t] = _placed_at(frames[t], index, goals, turns)
+    if worst:
+        logger.info(
+            "Forearms brought to their new hands: by "
+            f"{100 * np.mean(worst):.0f}% of the length of the forearm on average, "
+            f"{100 * np.max(worst):.0f}% at most"
+        )
+    return frames
+
+
+def _brought(
+    now: np.ndarray, arm: Arm, here: np.ndarray, there: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """(N, 3) an arm whose end goes from here to there, turned about the shoulder and bent at
+    the elbow, and (N, 3) how it turns, as rotation vectors."""
+    upper = now[arm.lower < 0.5]
+    far = np.argsort(np.linalg.norm(upper - here, axis=1))[-FEWEST:]
+    shoulder = upper[far].mean(axis=0)
+    turn = towards(here - shoulder, there - shoulder)
+    goals = shoulder + (now - shoulder) @ turn.T
+    end = shoulder + turn @ (here - shoulder)
+    goals, end, (upper, lower) = _folded(goals, arm, shoulder, end, there)
+    # What an arm of this length does not reach: along all of it.
+    goals += np.outer(_down(goals, shoulder, end), there - end)
+    ways = [Rotation.from_matrix(x @ turn).as_rotvec() for x in (upper, lower)]
+    return goals, (1 - arm.lower)[:, None] * ways[0] + arm.lower[:, None] * ways[1]
+
+
+def _down(points: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """(N,) how far points are from one end to another, from 0 to 1."""
+    way = end - start
+    return np.clip((points - start) @ way / (way @ way), 0, 1)
+
+
 def _swung(
     frame: Gaussians,
     points: np.ndarray,
     arm: Arm,
     move: np.ndarray,
     spin: np.ndarray | None = None,
+    along: float = 0.0,
 ) -> Gaussians:
-    """A frame with an arm turned about the shoulder, and made a bit longer or shorter, to
-    move its hand.
+    """A frame with an arm turned about the shoulder, and made a bit longer or shorter, its
+    elbow bent if this is not enough, to move its hand.
 
     Args:
         points: (N, 3) the Gaussians of the frame, those of the arm where it starts from.
         move: (3,) that of the hand.
         spin: (3,) rotation vector of the hand about the wrist, if its fingers are known.
+        along: How much the hand turns with the forearm too, from 0 to 1: a hidden hand does.
     """
     now = points[arm.index]
+    if along:
+        turned = along * Rotation.from_matrix(forearm_turn(now, arm, move)).as_rotvec()
+        spin = turned if spin is None else spin + turned
     shoulder, hand, turn, longer = _stretched(now, arm, move)
     goals = _longer(now, shoulder, hand, turn, longer)
     there = shoulder + longer * turn @ (hand - shoulder)
@@ -861,10 +970,10 @@ def _without_clothes(
 def _limb(
     whole: np.ndarray, share: np.ndarray, places: np.ndarray, solid: np.ndarray
 ) -> np.ndarray:
-    """(N,) how much Gaussians belong to an arm whose hand the asset does not have, from
-    how much they would without clothes, and seem to. ActionMeshV2 often moves such an arm
-    too little: all of it then seems to be loose clothes. These go much less with it than
-    what is around them."""
+    """(N,) how much Gaussians belong to an arm whose hand is new, or that the asset does not
+    have, from how much they would without clothes, and seem to. ActionMeshV2 often moves
+    such an arm too little: all of it then seems to be loose clothes. These go much less with
+    it than what is around them."""
     part = share / np.maximum(whole, 1e-6)
     if solid.sum() < LIMB:
         return share
