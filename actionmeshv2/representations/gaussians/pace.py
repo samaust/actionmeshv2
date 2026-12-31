@@ -38,14 +38,18 @@ def frame_times(pixels: np.ndarray) -> np.ndarray:
         steps = np.diff(speeds - np.log(np.diff(times))) / CHANGE
         return float((weights * np.minimum(steps**2, OUTLIER**2)).sum())
 
-    best, found = changes(frames), frames
+    best, found, odd = changes(frames), frames, 0.0
     usual = best
     for pace in PACES[1:]:
+        # Where the object is not seen, nothing tells close paces from each other: the
+        # one that leaves out one frame of a whole number is the most likely.
+        uneven = abs(1 / (pace - 1) - round(1 / (pace - 1)))
         for phase in PHASES:
             times = np.floor(frames * pace + phase + 1e-9).astype(int)
             left = changes(times)
-            if left < best:
-                best, found = left, times
+            same = abs(left - best) <= 1e-6 * (1 + best)
+            if (uneven < odd - 1e-6) if same else left < best:
+                best, found, odd = left, times, uneven
     if best > BETTER * usual:
         return frames
     logger.info(
