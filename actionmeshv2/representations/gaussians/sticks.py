@@ -350,7 +350,7 @@ def follow_stick(
     chosen, _, order = min(found, key=lambda x: x[1])
 
     flight, released, landed = None, count - 1, count
-    free = _free(stick, known, chosen, times, fall, error)
+    free = _free(stick, known, chosen, hands, times, fall, error)
     if free is not None:
         flight, first, last = free
         released, landed = first - 1, last + 1
@@ -588,12 +588,13 @@ def _free(
     stick: Stick,
     known: dict[int, _Outline],
     chosen: dict[int, tuple[np.ndarray, np.ndarray]],
+    hands: np.ndarray,
     times: np.ndarray,
     fall: float,
     error: float,
 ) -> tuple[_Flight, int, int] | None:
     """The longest flight that explains the pictures: with its first and last frames."""
-    seen = sorted(known)
+    seen, long = sorted(known), stick.length
 
     def cost(flight: _Flight, frames: list[int]) -> np.ndarray:
         return np.array([known[t].missed(*flight(times[t])) ** 2 / 2 for t in frames])
@@ -602,17 +603,9 @@ def _free(
         flight, _ = _refined(stick, known, frames, times, flight, fall, error)
         return flight, cost(flight, frames)
 
-    # Each that explains a few frames, then as long as it goes on.
-    best = None
-    for k in range(0, len(seen) - SHORTEST + 1, SHORTEST // 2):
-        a, b = k, k + SHORTEST - 1
-        if best is not None and best[1] <= a and b <= best[2]:
-            continue
-        flight = _started(stick, chosen, seen[a : b + 1], times, fall)
-        flight, costs = fit(flight, seen[a : b + 1])
-        if costs.max() > MISSED**2 / 2 or abs(np.log(flight.fall / fall)) > 3 * error:
-            continue
-        total = costs.sum()
+    def grown(flight: _Flight, a: int, b: int) -> tuple[int, _Flight, int, int]:
+        """As long as it goes on: how many frames, the flight, the first and the last."""
+        total = cost(flight, seen[a : b + 1]).sum()
         for step in (1, -1):
             while 0 <= (a if step < 0 else b) + step < len(seen):
                 c, d = (a - 1, b) if step < 0 else (a, b + 1)
@@ -622,6 +615,39 @@ def _free(
                 if costs.max() > MISSED**2 / 2 or costs.sum() > total + WORTH:
                     break
                 total, flight, a, b = costs.sum(), new, c, d
+        return b - a, flight, a, b
+
+    def in_hand(flight: _Flight, frames: list[int]) -> bool:
+        """Whether a hand stays on it: one that hardly moves looks like a fall too."""
+        aways = []
+        for t in frames:
+            end, axis = flight(times[t])
+            along = np.clip((hands[:, t] - end) @ axis, 0, GRIPPED * long)
+            away = hands[:, t] - end - along[:, None] * axis
+            aways.append(np.linalg.norm(away, axis=1).min() / long)
+        return float(np.median(aways)) < OFF * HAND
+
+    # Each that explains a few frames, then as long as it goes on.
+    best = None
+    for k in range(0, len(seen) - SHORTEST + 1, SHORTEST // 2):
+        a, b = k, k + SHORTEST - 1
+        if best is not None and best[1] <= a and b <= best[2]:
+            continue
+        start, ways = _started(stick, chosen, seen[a : b + 1], times, fall), []
+        # A few frames hardly tell which way it leans, those after them do.
+        middle = seen[(a + b) // 2]
+        view = known[middle].view
+        eye = -view[:3, :3].T @ view[:3, 3]
+        for way in (start, _mirrored(start, times[middle], eye)):
+            flight, costs = fit(way, seen[a : b + 1])
+            wrong = abs(np.log(flight.fall / fall)) > 3 * error
+            if costs.max() <= MISSED**2 / 2 and not wrong:
+                ways.append(grown(flight, a, b))
+        if not ways:
+            continue
+        _, flight, a, b = max(ways, key=lambda x: x[0])
+        if in_hand(flight, seen[a : b + 1]):
+            continue
         logger.info(f"Stick: one flight explains frames {seen[a]}-{seen[b]}")
         flight, _ = fit(flight, seen[a : b + 1])
         if best is None or b - a > best[2] - best[1]:
