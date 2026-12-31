@@ -555,6 +555,7 @@ def hand_places(
             )
             away = np.linalg.norm(points[0][arm.index] - root, axis=1)
             hand = own & (away > np.quantile(away[own], 0.9))
+            arm = replace(arm, hand=hand)
         # The forearm: what is the closest to the hand, and not of it.
         middle = points[0][arm.index[hand]].mean(axis=0)
         away = np.linalg.norm(points[0][arm.index] - middle, axis=1)
